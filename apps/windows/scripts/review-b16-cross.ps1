@@ -105,7 +105,7 @@ Close-Tool RegisteredFilesService
 B16-CheckSelection
 Foreground
 Choose-Navigation '登记服务 WebDAV 立即同步' 'open-registered-webdav'
-Wait-Until { Visible RegisteredManagementWebDavPush } 'Quick sync did not open the managed WebDAV section'
+Wait-Until { Visible RegisteredManagementWebDavV2 } 'Quick sync did not open the managed WebDAV section'
 B16-CheckSelection
 Close-Tool RegisteredManagementService
 $linked = Read-RegisteredEffects

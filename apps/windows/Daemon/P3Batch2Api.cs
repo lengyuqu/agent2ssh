@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
-/// <summary>P3 batch 2 records: local config snapshots, built-in templates, desktop WebDAV backup,
+/// <summary>P3 batch 2 records: local config snapshots, built-in templates,
 /// container discovery and clipboard redaction. Every shape mirrors docs/api.yaml field by field.</summary>
 internal sealed record ConfigSnapshotInfo(
     string Id,
@@ -45,75 +45,6 @@ internal sealed record ConfigTemplateApplyResponse(
     [property: JsonPropertyName("applied_files")] string[] AppliedFiles,
     [property: JsonPropertyName("rollback_snapshot_id")] string RollbackSnapshotId,
     [property: JsonPropertyName("rollback_snapshot")] ConfigSnapshotInfo RollbackSnapshot);
-
-internal sealed record DesktopWebDavStatus(
-    bool Configured,
-    bool Enabled,
-    [property: JsonPropertyName("last_action")] string? LastAction,
-    [property: JsonPropertyName("last_success")] bool? LastSuccess,
-    [property: JsonPropertyName("last_message")] string? LastMessage,
-    [property: JsonPropertyName("last_sync_at")] string? LastSyncAt,
-    [property: JsonPropertyName("last_uploaded_bytes")] long? LastUploadedBytes,
-    [property: JsonPropertyName("last_remote_path")] string? LastRemotePath,
-    [property: JsonPropertyName("portable_digest")] string? PortableDigest,
-    [property: JsonPropertyName("sync_state")] string? SyncState,
-    [property: JsonPropertyName("sync_summary")] string? SyncSummary,
-    [property: JsonPropertyName("sync_effect")] string? SyncEffect = null);
-
-internal sealed record DesktopWebDavConfigView(
-    bool Enabled,
-    bool Configured,
-    string Url,
-    string? Username,
-    [property: JsonPropertyName("remote_path")] string RemotePath,
-    [property: JsonPropertyName("password_configured")] bool PasswordConfigured,
-    [property: JsonPropertyName("sync_password_configured")] bool SyncPasswordConfigured,
-    DesktopWebDavStatus Status)
-{
-    internal WebDavTarget Target => new(Url, Username ?? "", RemotePath, Enabled);
-}
-
-// Only the four non-secret, saved values compared by desktop_webdav::confirmed_config.
-internal sealed record WebDavTarget(string Url, string Username, string RemotePath, bool Enabled)
-{
-    internal JsonObject Request(string? downloadId = null, bool syncContext = false)
-    {
-        var body = new JsonObject
-        {
-            ["expected_target"] = new JsonObject
-            {
-                ["url"] = Url, ["username"] = Username, ["remote_path"] = RemotePath, ["enabled"] = Enabled
-            }
-        };
-        if (syncContext) body["sync_context"] = true;
-        if (downloadId != null)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(downloadId);
-            body["download_id"] = downloadId;
-        }
-        return body;
-    }
-}
-
-internal sealed record WebDavComparison(
-    [property: JsonPropertyName("local_only")] string[] LocalOnly,
-    [property: JsonPropertyName("remote_only")] string[] RemoteOnly,
-    string[] Changed, int Profiles, int Memories);
-
-internal sealed record DesktopWebDavPullResult(
-    string Id,
-    string Path,
-    long Bytes,
-    [property: JsonPropertyName("file_count")] int FileCount,
-    [property: JsonPropertyName("remote_path")] string RemotePath,
-    WebDavComparison? Comparison = null);
-
-internal sealed record DesktopWebDavRestoreResult(
-    [property: JsonPropertyName("backup_id")] string BackupId,
-    [property: JsonPropertyName("file_count")] int FileCount,
-    string Source,
-    [property: JsonPropertyName("download_id")] string? DownloadId,
-    [property: JsonPropertyName("remote_path")] string RemotePath);
 
 internal sealed record ContainerRuntimeInfo(
     string Runtime,
@@ -173,7 +104,7 @@ internal sealed record ContainerStartOutcome(
 internal sealed record ClipboardRedaction(string Redacted);
 
 /// <summary>P3 batch 2 / PW18, PW19, PW21, PW22. These routes are admin-only and covered by the
-/// daemon capabilities config.snapshots, config.templates, webdav.sync, containers.discover and
+/// daemon capabilities config.snapshots, config.templates, containers.discover and
 /// redact.clipboard; the UI checks those before enabling a control.</summary>
 internal sealed partial class DaemonClient
 {
@@ -201,37 +132,6 @@ internal sealed partial class DaemonClient
     internal Task<ConfigTemplateApplyResponse> ApplyConfigTemplate(string templateId, CancellationToken ct) =>
         Manage<ConfigTemplateApplyResponse>(HttpMethod.Post, "config/templates/apply",
             new JsonObject { ["templateId"] = templateId }, ct);
-
-    internal Task<DesktopWebDavConfigView> WebDavConfig(CancellationToken ct) =>
-        ReadReview<DesktopWebDavConfigView>("webdav/config", ct);
-
-    internal Task<DesktopWebDavConfigView> SaveWebDavConfig(JsonObject body, CancellationToken ct) =>
-        Manage<DesktopWebDavConfigView>(HttpMethod.Put, "webdav/config", body, ct);
-
-    internal Task<DesktopWebDavStatus> TestWebDav(CancellationToken ct) =>
-        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/test", new JsonObject(), ct, readOnly: true);
-
-    internal Task<DesktopWebDavConfigView> WebDavConfig(Guid instance, CancellationToken ct) =>
-        Manage<DesktopWebDavConfigView>(HttpMethod.Get, "webdav/config", null, ct, readOnly: true,
-            workflowInstance: instance);
-
-    internal Task<DesktopWebDavStatus> PushWebDav(WebDavTarget target, CancellationToken ct,
-        Guid? instance = null, Action? sending = null, bool syncContext = false)
-    {
-        var request = target.Request(syncContext: syncContext);
-        return Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", request, ct,
-            workflowInstance: instance, sending: sending);
-    }
-
-    internal Task<DesktopWebDavPullResult> PullWebDav(WebDavTarget target, CancellationToken ct) =>
-        Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", target.Request(), ct);
-
-    /// <summary>With a download id restores that exact pulled backup; with null re-fetches the
-    /// current remote backup. Never fall back to the remote backup when an id was selected.</summary>
-    internal Task<DesktopWebDavRestoreResult> RestoreWebDav(WebDavTarget target, string? downloadId, CancellationToken ct,
-        Guid? instance = null, Action? sending = null) =>
-        Manage<DesktopWebDavRestoreResult>(HttpMethod.Post, "webdav/restore", target.Request(downloadId), ct,
-            workflowInstance: instance, sending: sending);
 
     internal Task<ContainerRuntimesResponse> ContainerRuntimes(CancellationToken ct) =>
         ReadReview<ContainerRuntimesResponse>("containers/runtimes", ct);

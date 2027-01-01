@@ -373,7 +373,7 @@ struct RemoteWorkflowView: View {
                     page == origin && openRemoteManagement(.settings(.webdav))
                 }
                 if !prepared, workspace.isPresentedService {
-                    workspace.noteAction(workspace.webdav.loadError
+                    workspace.noteAction(workspace.webdav.dataset.error
                                          ?? L("未能核对 WebDAV 服务和目标，请刷新后重新选择。"))
                 }
             }

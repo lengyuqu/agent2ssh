@@ -76,8 +76,6 @@ def prompts(root, local, peer):
 
 def setup(case, endpoints):
     local, _, peer, secondary = endpoints
-    if case.startswith("auto-"):
-        local.env["AGENT2SSH_AUTO_UNLOCK"] = "0"
     if case == "peer-prompt":
         setup_prompt(peer)
     if case == "peer-terminal":
@@ -92,50 +90,6 @@ def setup(case, endpoints):
     if case == "trust":
         (local.root.parent / "port").write_text(str(local.ssh_port))
 
-
-@contextmanager
-def automatic(root, local, case):
-    server = runpy.run_path(str(HERE / "pm18-pm23-fixture.py"))["DavServer"]
-    with closing(server(user="fixture", password=secrets.token_hex(12))) as dav:
-        request(local, "/secrets/unlock", {"intent": "initialize", "password": secrets.token_hex(20)})
-        password = secrets.token_hex(20)
-        saved = {"enabled": True, "url": dav.base_url, "username": dav.user, "password": dav.password,
-                 "sync_password": password, "remote_path": "backup.a2s"}
-        request(local, "/webdav/config", saved, method="PUT")
-        dav.state.drop_put_receipt = case == "auto-lost"
-
-        def puts():
-            with dav.state.lock:
-                return [path for method, path in dav.state.requests if method == "PUT"]
-
-        def no_upload():
-            assert not puts()
-
-        def enabled():
-            no_upload()
-            if case == "auto-changed":
-                request(local, "/webdav/config", {"remote_path": "new.a2s"}, method="PUT")
-
-        def verify():
-            assert any(row["name"] == "new-profile" for row in local.request("/hosts"))
-            if case == "auto-changed":
-                time.sleep(4)
-                no_upload()
-            else:
-                for _ in range(110):
-                    if puts():
-                        break
-                    time.sleep(.1)
-                time.sleep(.6)
-                assert puts() == ["/backup.a2s"], len(puts())
-                encrypted = dav.object("/backup.a2s")
-                assert encrypted and b"new-profile" not in encrypted and password.encode() not in encrypted
-
-        with observe(root, [("declined", no_upload), ("enabled", enabled), ("saved", verify)]):
-            yield
-        time.sleep(.5)
-        assert len(puts()) == (0 if case == "auto-changed" else 1)
-        print("PASS confirmed WebDAV writes", case, len(puts()), flush=True)
 
 
 @contextmanager
@@ -156,10 +110,7 @@ def check(case, endpoints):
                          '[remotes.scope]\nallowed_hosts = ["poc"]\n')
     if case == "trust":
         original = (homes[0] / "known_hosts").read_bytes()
-    if case.startswith("auto-"):
-        with automatic(root, local, case):
-            yield
-    elif case == "peer-import":
+    if case == "peer-import":
         def before_confirmation():
             assert [f.read_bytes() for f in host_files] == before
         with observe(root, [("preview", before_confirmation)]):
@@ -195,8 +146,7 @@ def check(case, endpoints):
     if case == "peer-terminal":
         assert (second.files / "shell-opened").read_text() == "launch\n"
         print("PASS one registered shell for two terminal shortcuts")
-    if not case.startswith("auto-"):
-        assert host_files[0].read_bytes() == before[0]
+    assert host_files[0].read_bytes() == before[0]
     if case != "peer-import":
         assert host_files[1].read_bytes() == before[1]
     assert not local.request("/sessions") and not peer.request("/sessions")

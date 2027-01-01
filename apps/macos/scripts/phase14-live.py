@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check registered controls, keys, command routing and WebDAV in isolated macOS windows."""
+"""Check registered controls, keys, command routing in isolated macOS windows."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 import json
@@ -33,8 +33,6 @@ def prepare(case, endpoints):
         for host in data["hosts"]:
             host["key_path"] = names[host["name"]]
         config.write_text(json.dumps(data))
-    if case.startswith("webdav"):
-        local.env["AGENT2SSH_AUTO_UNLOCK"] = "0"
 
 
 @contextmanager
@@ -88,41 +86,6 @@ def control(root, local, peer, secondary):
     verify(False, 2)
 
 
-@contextmanager
-def webdav(case, root, local):
-    server = runpy.run_path(str(HERE / "pm18-pm23-fixture.py"))["DavServer"]
-    with closing(server(user="fixture", password=secrets.token_hex(12))) as dav:
-        request = OPERATIONS["request"]
-        request(local, "/secrets/unlock", {"intent": "initialize", "password": secrets.token_hex(20)})
-        sync_password = secrets.token_hex(20)
-        target = {"enabled": True, "url": dav.base_url, "username": dav.user,
-                  "password": dav.password, "sync_password": sync_password, "remote_path": "m14.a2s"}
-        request(local, "/webdav/config", target, method="PUT")
-
-        def check_puts(count):
-            with dav.state.lock:
-                assert [path for method, path in dav.state.requests if method == "PUT"] == ["/m14.a2s"] * count
-
-        def change_target():
-            check_puts(0)
-            request(local, "/webdav/config", {"remote_path": "moved.a2s"}, method="PUT")
-
-        if case == "webdav-changed":
-            with observe(root, [("target-change", change_target)]):
-                yield
-            check_puts(0)
-        else:
-            try:
-                with observe(root, [("cancelled", lambda: check_puts(0))]):
-                    yield
-            finally:
-                with dav.state.lock:
-                    print("Observed encrypted backup PUTs", sum(method == "PUT" for method, _ in dav.state.requests))
-            check_puts(1)
-            blob = dav.object("/m14.a2s")
-            assert blob and sync_password.encode() not in blob and b"127.0.0.1" not in blob
-        print("PASS WebDAV expected write count and target", case, flush=True)
-
 
 @contextmanager
 def existing_session(root, peer, persistent):
@@ -166,9 +129,6 @@ def check(case, endpoints):
     elif case in ("session-read", "resident-close"):
         with existing_session(root, peer, case == "session-read"):
             yield
-    elif case.startswith("webdav"):
-        with webdav(case, root, local):
-            yield
     else:
         yield
     assert not local.request("/sessions") and not peer.request("/sessions")
@@ -177,8 +137,7 @@ def check(case, endpoints):
         assert all("Accepted publickey" not in (item.root / "ssh.log").read_text() for item in endpoints)
     if case == "keys":
         assert (peer.profile / "keys" / "shared-key").is_file()
-    if not case.startswith("webdav"):
-        assert configs == [(e.profile / "hosts.json").read_bytes() for e in (local, peer)]
+    assert configs == [(e.profile / "hosts.json").read_bytes() for e in (local, peer)]
     if case.startswith("playbook"):
         assert not peer.request("/playbooks/runs")["runs"]
     print("PASS no persistent or resident sessions", case, flush=True)

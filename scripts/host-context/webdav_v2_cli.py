@@ -97,7 +97,7 @@ class CliExchange(Exchange):
         self.assertEqual(result["status"], "completed")
         self.assertNotEqual(self.hosts(b)[HOST]["password"], tag_before)
 
-    def test_backup_restore_undo_and_legacy_cli_migration(self):
+    def test_backup_restore_and_undo(self):
         a, b = self.a, self.b
         self.apply(a, self.plan(a, "join"))
         joined = self.submit(b, self.cli(b, "plan", "--action", "join"))
@@ -126,46 +126,6 @@ class CliExchange(Exchange):
         self.reconnect(b)
         self.assertEqual(self.cli(b, "undo", "--request-id", restored["operation_id"]), undone)
         self.assertEqual(self.writes(), writes_before)
-
-        legacy_url = self.url + "/archive"
-        overrides = {"AGENT2SSH_SYNC_PASSWORD": self.password}
-        legacy = ("webdav", "legacy")
-        self.cli(a, "push", "--url", legacy_url, prefix=legacy, overrides=overrides)
-        marker = self.dav.objects["/archive/sync_version.json"]
-        # The daemon, rather than the V2 CLI process, reads V1 migration settings.
-        live.private_text(b.directory / "webdav.toml", f'url = "{legacy_url}"\n'
-                          f'sync_password = "{self.password}"\n')
-        download = self.cli(b, "download", "legacy-cli", "--url", legacy_url)
-        restored = self.submit(b, self.cli(b, "restore", "--download-id", download["download_id"]))
-        self.assertEqual(restored["status"], "completed")
-        self.assertEqual(self.read(b, memo)["body"], "CLI backup and restore")
-        self.assertEqual(self.dav.objects["/archive/sync_version.json"], marker)
-        self.assertEqual(self.writes(), writes_before)
-
-    def test_desktop_v1_import_exposes_missing_material_without_modifying_original(self):
-        a, b = self.a, self.b
-        for s in (a, b):
-            s.call("/webdav/config", {**self.target, "sync_password": self.password}, method="PUT")
-        password = uuid4().hex
-        self.sensitive.append(password)
-        a.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
-                    "password": password}, original=HOST)
-        memo = self.add(a, "legacy desktop V1")
-        a.call("/webdav/push", {"expected_target": self.target})
-        path = "/" + self.target["remote_path"]
-        original = self.dav.objects[path]
-        copy = b.call("/webdav/pull", {"expected_target": self.target})
-        download = self.cli(b, "download", "legacy-desktop", copy["id"])
-        self.assertGreater(download["needs_credentials"], 0)
-        self.assertFalse((b.directory / "hosts.json").exists())
-        preview = self.cli(b, "restore", "--download-id", download["download_id"])
-        receipt = self.submit(b, preview)
-        self.assertEqual(receipt["status"], "partial")
-        self.assertGreater(receipt["remaining"]["needs_credentials"], 0)
-        self.assertFalse(self.hosts(b)[HOST].get("password"))
-        self.assertEqual(self.read(b, memo)["body"], "legacy desktop V1")
-        self.assertEqual(self.dav.objects[path], original)
-        self.assertEqual(self.writes(), 0)
 
     def test_rotate_passphrase_and_recover_original_request(self):
         a = self.a
@@ -218,8 +178,6 @@ class CliExchange(Exchange):
                           f'url = "http://127.0.0.1:{b.port}"\ntoken = "{b.alt_token}"\n')
         rejected = self.cli(a, "status", code=1, prefix=("--daemon", "other", "webdav", "v2"))
         self.assertEqual(rejected["error"]["code"], "access_denied")
-        rejected = self.cli(a, "status", code=1, prefix=("--daemon", "other", "webdav", "legacy"))
-        self.assertEqual(rejected["error"]["code"], "unsupported")
         self.assertEqual(self.writes(), 1)
 
 

@@ -36,7 +36,8 @@ Agent2SSH is a local SSH workspace for operators, agents, and scripts. The nativ
 | `src-tauri/src/diagnostics.rs` | Shared structured JSONL logging (`app.log`), redaction, rotation, error sink, panic hook, trace-id correlation |
 | `src-tauri/src/config_cache.rs` | `(mtime, len)`-keyed single-slot cache for hot-path config file reads |
 | `src-tauri/src/daemon_control.rs` | Start/stop/restart and health-check the bundled local daemon sidecar |
-| `src-tauri/src/webdav_sync.rs` | WebDAV config sync plus local config snapshots/templates under `~/.agent2ssh/backups/` (V4) |
+| `src-tauri/src/webdav_v2/` | WebDAV dataset sync, encrypted history and restore |
+| `src-tauri/src/webdav_sync.rs` | Local configuration snapshots and templates under `~/.agent2ssh/backups/` (V4) |
 | `src-tauri/src/mcp_binding.rs` | MCP agent identity binding (source label + binding key verification) |
 | `src-tauri/src/integrate.rs` | Agent-client integration: per-OS detection of local AI clients, MCP registration, and Agent Skill install into each harness's own skills directory; shared by the CLI `integrate` command and the desktop MCP/CLI panel |
 | `src-tauri/src/types.rs` | Shared types: `HostProfile`, `ExecRequest`, `ExecResult`, `RiskLevel`, etc. |

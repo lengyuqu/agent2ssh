@@ -399,8 +399,21 @@ impl Remote {
             if matches!(prior_head, RecordedHead::NewTarget) {
                 self.ensure_collections(&self.head).await?;
             }
-            if self.probe().await? != ConditionalWrites::Supported {
-                return Err(ContractError::ConditionalWriteUnsupported);
+            match self.probe().await? {
+                ConditionalWrites::Supported => (),
+                ConditionalWrites::Unsupported if self.lock_supported().await? => {
+                    return self
+                        .publish_locked(
+                            &record,
+                            prior_head,
+                            bytes,
+                            verify_current,
+                            verify_candidate,
+                            check_current,
+                        )
+                        .await;
+                }
+                _ => return Err(ContractError::ConditionalWriteUnsupported),
             }
             condition
         } else {
@@ -439,6 +452,105 @@ impl Remote {
             | StatusCode::NOT_IMPLEMENTED => Err(ContractError::ConditionalWriteUnsupported),
             _ => Ok(record.unknown()),
         }
+    }
+
+    // Some DAV class 2 servers ignore HTTP preconditions on PUT. Require
+    // positive proof of both exclusion and token expiry on a disposable file.
+    async fn lock_supported(&self) -> Result<bool, ContractError> {
+        let url = probe_url(&self.collection)?;
+        let Ok((token, true)) = self.http.lock(&url).await else {
+            return Ok(false);
+        };
+        let marker = Uuid::new_v4().as_bytes().to_vec();
+        let probe = async {
+            if !matches!(
+                self.http
+                    .put(&url, marker.clone(), WriteCondition::Absent)
+                    .await?,
+                StatusCode::LOCKED | StatusCode::PRECONDITION_FAILED
+            ) {
+                return Ok(false);
+            }
+            if !self
+                .http
+                .put(&url, marker.clone(), WriteCondition::Locked(token.clone()))
+                .await?
+                .is_success()
+            {
+                return Ok(false);
+            }
+            Ok(self
+                .http
+                .get(&url)
+                .await?
+                .is_some_and(|o| o.bytes == marker && o.strong_etag.is_some()))
+        }
+        .await;
+        let released = self.http.unlock(&url, &token).await;
+        let expired = released
+            && matches!(
+                self.http
+                    .put(&url, vec![0], WriteCondition::Locked(token))
+                    .await,
+                Ok(StatusCode::PRECONDITION_FAILED | StatusCode::LOCKED)
+            );
+        self.http.remove_probe(&url).await;
+        probe.map(|verified| verified && expired)
+    }
+
+    async fn publish_locked(
+        &self,
+        record: &PublicationRecord,
+        prior: &RecordedHead,
+        bytes: Vec<u8>,
+        verify_current: &Verify<'_>,
+        verify_candidate: &Verify<'_>,
+        check_current: impl FnOnce() -> Result<(), ContractError> + Send,
+    ) -> Result<RemoteProgress, ContractError> {
+        let (token, created) = self.http.lock(&self.head).await?;
+        let result = async {
+            match (prior, created) {
+                (RecordedHead::NewTarget, true) => {
+                    if !self
+                        .http
+                        .get(&self.head)
+                        .await?
+                        .is_some_and(|o| o.bytes.is_empty())
+                    {
+                        return Err(ContractError::RemoteChanged);
+                    }
+                }
+                (RecordedHead::NewTarget, false) => return Err(ContractError::RemoteChanged),
+                (_, true) => return Err(ContractError::RemoteMissing),
+                (_, false) => {
+                    self.check_head(prior, verify_current).await?;
+                }
+            }
+            check_current()?;
+            match self
+                .http
+                .put(&self.head, bytes, WriteCondition::Locked(token.clone()))
+                .await
+            {
+                Ok(status) if status.is_success() => Ok(self
+                    .verify_published(&self.head, record, verify_candidate)
+                    .await),
+                Ok(StatusCode::PRECONDITION_FAILED | StatusCode::LOCKED) => {
+                    Err(ContractError::RemoteChanged)
+                }
+                Ok(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+                    Err(ContractError::AccessDenied)
+                }
+                Ok(_) | Err(ContractError::OutcomeUnknown) => Ok(record.unknown()),
+                Err(e) => Err(e),
+            }
+        }
+        .await;
+        if created && result.is_err() {
+            self.http.remove_placeholder(&self.head, &token).await;
+        }
+        self.http.unlock(&self.head, &token).await;
+        result
     }
 
     async fn backup_condition(&self, url: &Url) -> Result<WriteCondition, ContractError> {

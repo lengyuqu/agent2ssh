@@ -120,27 +120,6 @@ case "resident":
     _ = wait("session-create-target")
     _ = wait("session-create-preview")
     ensureAbsent("session-create-confirm")
-case "webdav", "webdav-changed":
-    func begin() {
-        key(35, [.maskCommand, .maskShift])
-        setText("palette-search", "Sync now")
-        let item = wait("palette-row-tool:webdav-sync")
-        settleUI(0.5)
-        click(item)
-        gone("palette-search")
-        settleUI(0.6)
-    }
-    begin()
-    if phase == "webdav" {
-        labeled("取消")
-        checkpoint("cancelled")
-        bringMainForward()
-        begin()
-    } else {
-        checkpoint("target-change")
-    }
-    labeled("上传备份")
-    _ = wait(phase == "webdav" ? "webdav-notice" : "webdav-error")
 default:
     fail("Unknown phase")
 }

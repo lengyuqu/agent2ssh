@@ -697,7 +697,6 @@ final class Workspace {
         topology.attach(self)
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
-        webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
         webdav.dataset.onLocalChange = { [weak self] in self?.webDavDatasetDidChange() }
         tunnels.onConfigurationChanged = { [weak self] revision in
             self?.noteLocalWebDavChange(revision: revision)
@@ -968,7 +967,6 @@ final class Workspace {
             : ["config.snapshots"]
         configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(allowedConfig))
         configureRemoteCredentials(health: health)
-        webdav.bind(self, revision: trustedRevision, capabilities: capabilities, requiresExpectedTarget: true)
         let datasetRevision = webDavDataset && health.supports(DaemonWebDavDatasetAPI.capability) ? trustedRevision : nil
         let datasetService = datasetRevision.flatMap { revision in
             daemon.map { DaemonWebDavDatasetAPI(daemon: $0, revision: revision) }
@@ -1795,11 +1793,6 @@ final class Workspace {
         if let revision {
             configSync.bind(self, revision: revision, capabilities: hostCapabilities)
             let instance = instanceToken
-            webdav.bind(self, revision: revision, capabilities: hostCapabilities,
-                        autoBackupDirectory: remoteServiceName == nil ? health.configDir : nil) { [weak self] in
-                guard let self else { return false }
-                return self.instanceToken == instance && self.isCurrentLocalWebDavBinding(revision: revision)
-            }
             let datasetService = health.supports(DaemonWebDavDatasetAPI.capability)
                 ? daemon.map { DaemonWebDavDatasetAPI(daemon: $0, revision: revision) } : nil
             webdav.bindDataset(datasetService, revision: revision,
@@ -1812,7 +1805,6 @@ final class Workspace {
             rules.bind(self, revision: revision, capabilities: hostCapabilities)
         } else {
             configSync.bind(nil, revision: nil, capabilities: [])
-            webdav.bind(nil, revision: nil, capabilities: [])
             webdav.bindDataset(nil, revision: nil, identity: nil, isLocal: false)
             recordings.bind(nil, revision: nil)
             containers.bind(nil, revision: nil, capabilities: [])
@@ -3564,7 +3556,7 @@ final class Workspace {
             guard let self, self.available else { return }
             await self.integrations.refreshAll()
             await self.configSync.reloadAfterExternalChange()
-            await self.webdav.loadConfig(force: true)
+            await self.webdav.dataset.reload()
             await self.rules.loadAlgo(force: true)
             await self.rules.loadRedactRules(force: true)
             await self.rules.loadHighlightRules(force: true)
@@ -4982,20 +4974,7 @@ extension Workspace: ConfigSyncService {
     }
 }
 
-// MARK: - Desktop WebDAV backup (PM19)
-
-extension Workspace: WebDavService {
-    private func webDavService() throws -> (Daemon, UUID) {
-        if remoteServiceName != nil {
-            return try managementService(remoteServiceSettingsAvailable && remoteServiceSettingsTrusted,
-                                         revision: revision)
-        }
-        guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
-        }
-        return (daemon, revision)
-    }
-
+extension Workspace {
     private func webDavDatasetDidChange() {
         hostContextRefresh = UUID()
         hostContextSyncRefresh = UUID()
@@ -5008,74 +4987,6 @@ extension Workspace: WebDavService {
         }
     }
 
-    func config() async throws -> DesktopWebDavConfigView {
-        let (daemon, revision) = try webDavService()
-        return try await daemon.get(DesktopWebDavConfigView.self, "/webdav/config",
-                                    revision: revision, timeout: settingsRequestTimeout(8))
-    }
-
-    func update(_ request: DesktopWebDavUpdateRequest) async throws -> DesktopWebDavConfigView {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavConfigView.self, "/webdav/config", daemon: daemon, method: "PUT", body: request, revision: revision, timeout: 30)
-    }
-
-    func test() async throws -> DesktopWebDavStatus {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavStatus.self, "/webdav/test", daemon: daemon, method: "POST",
-            revision: revision, timeout: 45)
-    }
-
-    func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavStatus.self, "/webdav/test", daemon: daemon, method: "POST",
-            body: DesktopWebDavTargetRequest(expectedTarget: expected), revision: revision, timeout: 45)
-    }
-
-    func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavStatus.self, "/webdav/push", daemon: daemon, method: "POST",
-            body: DesktopWebDavTargetRequest(expectedTarget: expected),
-            revision: revision, timeout: 90)
-    }
-
-    func syncContext(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
-        let (daemon, revision) = try webDavService()
-        let result = try await settingsMutation(
-            DesktopWebDavStatus.self, "/webdav/push", daemon: daemon, method: "POST",
-            body: DesktopWebDavTargetRequest(expectedTarget: expected, syncContext: true),
-            revision: revision, timeout: 90)
-        if isCurrentLocalWebDavBinding(revision: revision) { hostContextRefresh = UUID() }
-        return result
-    }
-
-    func pull() async throws -> DesktopWebDavPullResult {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavPullResult.self, "/webdav/pull", daemon: daemon, method: "POST",
-            revision: revision, timeout: 90)
-    }
-
-    func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult {
-        let (daemon, revision) = try webDavService()
-        return try await settingsMutation(
-            DesktopWebDavPullResult.self, "/webdav/pull", daemon: daemon, method: "POST",
-            body: DesktopWebDavTargetRequest(expectedTarget: expected), revision: revision, timeout: 90)
-    }
-
-    func restore(downloadId: String?, expected: DesktopWebDavTarget?) async throws -> DesktopWebDavRestoreResult {
-        let (daemon, revision) = try webDavService()
-        // Cloud restores require a frozen destination. Local copies use their download ID.
-        guard downloadId != nil || expected != nil else {
-            throw DaemonError(message: L("缺少已确认的 WebDAV 目标。"), kind: .diagnostic)
-        }
-        return try await settingsMutation(
-            DesktopWebDavRestoreResult.self, "/webdav/restore", daemon: daemon, method: "POST", body: DesktopWebDavRestoreRequest(expectedTarget: expected, downloadId: downloadId),
-            revision: revision, timeout: 120)
-    }
 }
 
 // MARK: - Terminal recordings (PM20)

@@ -96,7 +96,6 @@ public sealed partial class MainWindow
         {
             try { await LoadSnapshots(source); } catch (Exception) { }
         }
-        if (settingsCategory == "webdav") { try { await LoadWebDav(source); } catch (Exception) { } }
 
         // Approval posture and Gate are re-read from the daemon, never assumed unchanged.
         _ = LoadApprovalMode(source);

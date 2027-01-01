@@ -58,54 +58,6 @@ internal sealed partial class DaemonClient
         if (!allowed) throw new MonitorReadException(MonitorIssue.Refused);
     }
 
-    internal async Task<DesktopWebDavConfigView> ReadRegisteredWebDav(RegisteredManagementBinding binding, CancellationToken ct)
-    {
-        RequireRegisteredManagement(binding.CanWebDav);
-        var view = await RegisteredManagement<DesktopWebDavConfigView>(binding, HttpMethod.Get, "webdav/config", ct)
-            .ConfigureAwait(false);
-        RegisteredManagementModel.CheckWebDavView(view);
-        return view;
-    }
-
-    internal Task<DesktopWebDavConfigView> SaveRegisteredWebDav(RegisteredManagementBinding binding, JsonObject update,
-        CancellationToken ct, Action sending)
-    {
-        RequireRegisteredManagement(binding.CanWebDav);
-        return RegisteredManagement<DesktopWebDavConfigView>(binding, HttpMethod.Put, "webdav/config", ct, update, sending);
-    }
-
-    internal Task<DesktopWebDavStatus> TestRegisteredWebDav(RegisteredManagementBinding binding,
-        DesktopWebDavConfigView before, CancellationToken ct, Action sending) =>
-        RunRegisteredWebDav<DesktopWebDavStatus>(binding, RegisteredWebDavAction.Test, "test", before, null, ct, sending);
-
-    internal Task<DesktopWebDavStatus> PushRegisteredWebDav(RegisteredManagementBinding binding,
-        DesktopWebDavConfigView before, CancellationToken ct, Action sending) =>
-        RunRegisteredWebDav<DesktopWebDavStatus>(binding, RegisteredWebDavAction.Push, "push", before, null, ct, sending);
-
-    internal Task<DesktopWebDavPullResult> PullRegisteredWebDav(RegisteredManagementBinding binding,
-        DesktopWebDavConfigView before, CancellationToken ct, Action sending) =>
-        RunRegisteredWebDav<DesktopWebDavPullResult>(binding, RegisteredWebDavAction.Pull, "pull", before, null, ct, sending);
-
-    internal Task<DesktopWebDavRestoreResult> RestoreRegisteredWebDav(RegisteredManagementBinding binding,
-        DesktopWebDavConfigView before, RegisteredWebDavDownload? download, bool latest, CancellationToken ct, Action sending)
-    {
-        if (!latest && (download == null || !download.Matches(binding.Connection, before.Target) ||
-            !WebDavModel.RestoreDownloadIdUsable(download.Result.Id, out _)))
-            throw new InvalidOperationException("下载备份的服务、目标或 ID 已变化。");
-        return RunRegisteredWebDav<DesktopWebDavRestoreResult>(binding,
-            latest ? RegisteredWebDavAction.RestoreLatest : RegisteredWebDavAction.RestoreDownload,
-            "restore", before, latest ? null : download!.Result.Id, ct, sending);
-    }
-
-    private Task<T> RunRegisteredWebDav<T>(RegisteredManagementBinding binding, RegisteredWebDavAction action, string path,
-        DesktopWebDavConfigView before, string? downloadId, CancellationToken ct, Action sending)
-    {
-        RequireRegisteredManagement(binding.CanWebDav);
-        if (RegisteredManagementModel.WebDavBlock(before, action) is { } block)
-            throw new InvalidOperationException(block);
-        return RegisteredManagement<T>(binding, HttpMethod.Post, "webdav/" + path, ct, before.Target.Request(downloadId), sending);
-    }
-
     internal async Task<ResidentSummary[]> RegisteredResidentSessions(RegisteredManagementBinding binding, CancellationToken ct)
     {
         RequireRegisteredManagement(binding.CanResident);

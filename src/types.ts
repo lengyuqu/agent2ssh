@@ -263,44 +263,6 @@ export type CliPathStatus = {
   message: string;
 };
 
-export type WebDavSyncConfig = {
-  enabled: boolean;
-  url: string;
-  username?: string | null;
-  remotePath: string;
-  passwordConfigured: boolean;
-  syncPasswordConfigured: boolean;
-};
-
-export type WebDavSyncSaveRequest = {
-  enabled: boolean;
-  url: string;
-  username?: string | null;
-  password?: string | null;
-  syncPassword?: string | null;
-  remotePath: string;
-};
-
-export type WebDavSyncStatus = {
-  configured: boolean;
-  enabled: boolean;
-  lastAction?: string | null;
-  lastSuccess?: boolean | null;
-  lastMessage?: string | null;
-  lastSyncAt?: string | null;
-  lastUploadedBytes?: number | null;
-  lastRemotePath?: string | null;
-  portableDigest?: string | null;
-  syncState: "in_sync" | "local_ahead" | "remote_ahead" | "diverged" | "unknown";
-  syncSummary: string;
-};
-
-export type WebDavRecoveryResult = {
-  fileCount: number;
-  localPath?: string | null;
-  backupId?: string | null;
-};
-
 // Rust: webdav_sync.rs — ConfigSnapshotInfo (V4-3)
 export type ConfigSnapshotInfo = {
   id: string;

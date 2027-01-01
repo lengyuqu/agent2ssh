@@ -955,54 +955,6 @@ internal static class FeatureTests
     /// MCP registration command and playbook parameter/preview binding models.</summary>
     private static void P3Batch2Models()
     {
-        // ---- WebDAV: write-only secrets ----
-        var blank = WebDavModel.BuildUpdate(true, " https://dav.example/x ", "alice", " backup.json ", "", false, "", false);
-        Equal("url trimmed", "https://dav.example/x", blank["url"]!.GetValue<string>());
-        Equal("remote trimmed", "backup.json", blank["remote_path"]!.GetValue<string>());
-        Check(!blank.ContainsKey("password"), "blank password is not sent (keeps stored secret)");
-        Check(!blank.ContainsKey("clear_password"), "retain sends no clear flag");
-        Check(!blank.ContainsKey("sync_password"), "blank sync password is not sent");
-        Equal("username kept", "alice", blank["username"]!.GetValue<string>());
-        var clearing = WebDavModel.BuildUpdate(false, "http://h/dav", "", "/", "", true, "", true);
-        Check(clearing["clear_password"]!.GetValue<bool>(), "explicit clear flag");
-        Check(clearing["clear_sync_password"]!.GetValue<bool>(), "explicit sync clear flag");
-        Equal("empty username clears", "", clearing["username"]!.GetValue<string>());
-        bool conflict = false;
-        try { _ = WebDavModel.BuildUpdate(true, "http://h", "", "/", "new", true, "", false); } catch (ArgumentException) { conflict = true; }
-        Check(conflict, "typed password plus clear is rejected");
-        conflict = false;
-        try { _ = WebDavModel.BuildUpdate(true, "http://h", "", "/", "", false, "new", true); } catch (ArgumentException) { conflict = true; }
-        Check(conflict, "typed sync password plus clear is rejected");
-        Check(WebDavModel.RestoreDownloadIdUsable("download-1", out _), "valid download id");
-        Check(!WebDavModel.RestoreDownloadIdUsable(null, out var idError) && idError!.Contains("不会改为恢复云端最新备份"),
-            "missing download id stops instead of restoring latest");
-        Check(!WebDavModel.RestoreDownloadIdUsable("../x", out _), "path characters rejected");
-        Check(WebDavModel.SecretState(true, "", false).Contains("留空保留"), "secret kept when blank");
-        Check(WebDavModel.SecretState(false, "abc", false).Contains("替换") == false, "typed new secret shows set");
-
-        // Binding is exact: use the saved target, never the draft or either write-only secret.
-        var saved = new DesktopWebDavConfigView(true, true, "https://dav.example", null, "a.json", true, true,
-            new DesktopWebDavStatus(true, true, null, null, null, null, null, null, null, null, null));
-        var confirmed = saved.Target;
-        var changed = saved with { Username = "alice", RemotePath = "b.json", Enabled = false };
-        var push = confirmed.Request();
-        var expected = push["expected_target"]!.AsObject();
-        Equal("only target sent for push/latest", 1, push.Count);
-        Equal("only four target fields", 4, expected.Count);
-        Equal("confirmed url", saved.Url, expected["url"]!.GetValue<string>());
-        Equal("missing username maps to empty", "", expected["username"]!.GetValue<string>());
-        Equal("confirmed path", "a.json", expected["remote_path"]!.GetValue<string>());
-        Check(expected["enabled"]!.GetValue<bool>(), "confirmed enabled flag");
-        var download = confirmed.Request("download-1");
-        Equal("download_id retained", "download-1", download["download_id"]!.GetValue<string>());
-        Check(System.Text.Json.Nodes.JsonNode.DeepEquals(expected, download["expected_target"]), "same target for download restore");
-        var next = changed.Target.Request()["expected_target"]!;
-        Equal("saved account", "alice", next["username"]!.GetValue<string>());
-        Check(!next["enabled"]!.GetValue<bool>(), "disabled is not omitted");
-        bool rejectedBlank = false;
-        try { _ = confirmed.Request(" "); } catch (ArgumentException) { rejectedBlank = true; }
-        Check(rejectedBlank, "blank download id must not request latest");
-
         // ---- Containers: per-argument PowerShell quoting ----
         Equal("ps quote space", "'C:\\Program Files\\Docker\\docker.exe'",
             ContainerModel.PowerShellQuote("C:\\Program Files\\Docker\\docker.exe"));

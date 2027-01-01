@@ -458,7 +458,7 @@ ttl_secs = 120
     if (!$health -or !$health.ok) { throw 'isolated daemon did not become healthy' }
     $script:token = (Get-Content -Raw -LiteralPath (Join-Path $cfg 'daemon.token')).Trim()
     $caps = @($health.capabilities)
-    foreach ($cap in 'config.snapshots', 'config.templates', 'webdav.sync', 'containers.discover', 'redact.clipboard',
+    foreach ($cap in 'config.snapshots', 'config.templates', 'webdav.dataset.v2', 'containers.discover', 'redact.clipboard',
         'playbooks.dry_run_expected', 'playbooks.run_expected') {
         if ($caps -notcontains $cap) { throw "daemon missing capability $cap" }
     }
@@ -695,114 +695,6 @@ ttl_secs = 120
     if ($impA -ne 0 -or $impB -ne 1) { throw "imported wrong file: impA=$impA impB=$impB" }
     Log 'PW18/W3R-02/03: changing or clearing ConfigImportPath invalidates preview; confirm imports the shown file (imp-b only) and consumes the preview (apply disabled again)'
 
-    $script:step = 'PW19 webdav'
-    # ============================================================ PW19: WebDAV
-    Select-Category 'WebDAV 备份'
-    Wait-Text $win 'WebDavStatusText' '*配置*' 'webdav loaded'
-    if ((Get-Ctl $win 'WebDavRestoreDownload').Current.IsEnabled) { throw 'restore download enabled before any pull' }
-    Set-Value $win 'WebDavUrl' $davBase
-    Set-Check $win 'WebDavEnabled' $true
-    Set-Value $win 'WebDavUsername' 'davuser'
-    Set-Value $win 'WebDavRemotePath' '/agent2ssh/backup.json'
-    Set-Secret $win 'WebDavPassword' 'davpass'
-    Set-Secret $win 'WebDavSyncPassword' 'sync-secret-1'
-    Invoke-Ctl $win 'WebDavSave'
-    Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav saved'
-    $view = Api 'Get' 'webdav/config'
-    if (!$view.enabled -or !$view.password_configured -or !$view.sync_password_configured) {
-        throw "webdav save flags wrong: enabled=$($view.enabled) pw=$($view.password_configured) sync=$($view.sync_password_configured) url=[$($view.url)] remote=[$($view.remote_path)] notice=[$(Get-CtlText $win 'WebDavNotice')]"
-    }
-    $settingsPane = @((Wait-Ctl $win 'SettingsOverlay').FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.Name) $($_.Current.HelpText)" }) -join ' '
-    $paneText = $settingsPane
-    if ($paneText -match 'davpass|sync-secret-1') { throw 'webdav secret echoed in UI text' }
-    if ($paneText -notlike '*已设置*') { throw 'webdav secret state not shown as configured' }
-    Log 'PW19 save: flags on daemon true; neither password appears in UI text; secret state says configured'
-    # wrong password -> save succeeds, test fails with explicit failure (config vs delivery distinction)
-    Set-Secret $win 'WebDavPassword' 'wrongpass'
-    Invoke-Ctl $win 'WebDavSave'
-    Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav wrong saved'
-    Invoke-Ctl $win 'WebDavTest'
-    Wait-Text $win 'WebDavNotice' '*连接测试失败*' 'webdav test failure'
-    Wait-Until { (Get-CtlText $win 'WebDavStatusText') -like '*失败*' } 'failed status reflected'
-    Log "PW19 wrong password: save ok, test failed with status [$(Get-CtlText $win 'WebDavStatusText' | Select-Object -First 1)]"
-    Set-Secret $win 'WebDavPassword' 'davpass'
-    Invoke-Ctl $win 'WebDavSave'
-    Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav pass resaved'
-    Invoke-Ctl $win 'WebDavTest'
-    Wait-Text $win 'WebDavNotice' '*连接测试成功*' 'webdav test ok'
-    Snap (Join-Path $shots '02-webdav-saved-tested.png')
-    Pass 'PW19 save + test connection against loopback WebDAV fixture succeed; wrong password fails explicitly'
-
-    # upload cancel then confirm
-    Invoke-Ctl $win 'WebDavPush'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    Cancel-Dialog $win
-    $davState0 = Invoke-RestMethod "$davBase/__ctl/state" -NoProxy
-    if ($davState0.objects.PSObject.Properties.Name -contains '/agent2ssh/backup.json') { throw 'upload cancel still uploaded' }
-    Invoke-Ctl $win 'WebDavPush'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    Submit-Dialog $win
-    Wait-Text $win 'WebDavNotice' '*上传成功*' 'webdav uploaded'
-    $davState1 = Invoke-RestMethod "$davBase/__ctl/state" -NoProxy
-    if (!($davState1.objects.PSObject.Properties.Name -contains '/agent2ssh/backup.json')) { throw 'upload did not reach fixture' }
-    $backupBytes = $davState1.objects.'/agent2ssh/backup.json'
-    Log "PW19 upload: cancel uploaded nothing; confirm wrote encrypted backup ($backupBytes bytes) to /agent2ssh/backup.json"
-
-    # pull (download only, no local modification), then restore specific old download after remote moved on
-    $hostsPrePull = (@(Api-Array 'Get' 'hosts' | Where-Object { $_.name -in 'p3b-a','p3b-b','p3b-ui-added' })).Count
-    Invoke-Ctl $win 'WebDavPull'
-    Wait-Text $win 'WebDavNotice' '*已下载并校验备份*' 'webdav pulled'
-    $pullId = if ((Get-CtlText $win 'WebDavPullText') -match '(download-[0-9A-Za-z-]+)') { $Matches[1] } else { throw "no download id in UI: $(Get-CtlText $win 'WebDavPullText')" }
-    $hostsAfterPull = (@(Api-Array 'Get' 'hosts' | Where-Object { $_.name -in 'p3b-a','p3b-b','p3b-ui-added' })).Count
-    if ($hostsAfterPull -ne $hostsPrePull) { throw 'pull changed live hosts' }
-    if (!(Get-Ctl $win 'WebDavRestoreDownload').Current.IsEnabled) { throw 'restore downloaded stayed disabled after pull' }
-    # advance the remote with a new host and upload backup2
-    [void](Api 'Put' 'hosts' @{ intent = 'create'; host = @{ name = 'p3b-cloud2'; host = '127.0.0.2'; port = 22; user = 'u' } })
-    Invoke-Ctl $win 'WebDavPush'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    Submit-Dialog $win
-    Wait-Text $win 'WebDavNotice' '*上传成功*' 'webdav pushed backup2'
-    # restore specific download: cancel then confirm
-    Invoke-Ctl $win 'WebDavRestoreDownload'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    $dlBody = Get-CtlText $win 'ManagementDialogBody'
-    if ($dlBody -notlike "*$pullId*") { throw "download restore dialog lacks download id: $dlBody" }
-    Cancel-Dialog $win
-    $cloud2AfterCancel = @(Api-Array 'Get' 'hosts' | Where-Object { $_.name -eq 'p3b-cloud2' }).Count
-    if ($cloud2AfterCancel -ne 1) { throw 'restore cancel changed hosts' }
-    Invoke-Ctl $win 'WebDavRestoreDownload'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    Submit-Dialog $win
-    Wait-Text $win 'WebDavNotice' '*已下载备份*' 'webdav restore download'
-    $cloud2AfterDl = @(Api-Array 'Get' 'hosts' | Where-Object { $_.name -eq 'p3b-cloud2' }).Count
-    $uiAdded = @(Api-Array 'Get' 'hosts' | Where-Object { $_.name -eq 'p3b-ui-added' }).Count
-    if ($cloud2AfterDl -ne 0 -or $uiAdded -ne 1) { throw "restore downloaded applied wrong backup (cloud2=$cloud2AfterDl uiAdded=$uiAdded)" }
-    Snap (Join-Path $shots '03-webdav-restored-download.png')
-    Log "PW19 pull: download $pullId saved without touching live hosts; restore from that download ignored the newer remote backup (p3b-cloud2 absent); cancel zero write"
-    Invoke-Ctl $win 'WebDavRestoreLatest'
-    Wait-Ctl $win 'ManagementDialogBody' | Out-Null
-    $latestBody = Get-CtlText $win 'ManagementDialogBody'
-    if ($latestBody -notlike '*云端当前最新备份*' -or $latestBody -notlike '*不是已下载的指定版本*') { throw "latest restore wording: $latestBody" }
-    Submit-Dialog $win
-    Wait-Text $win 'WebDavNotice' '*最新备份*' 'webdav restore latest'
-    $cloud2AfterLatest = @(Api-Array 'Get' 'hosts' | Where-Object { $_.name -eq 'p3b-cloud2' }).Count
-    if ($cloud2AfterLatest -ne 1) { throw 'restore latest did not apply current remote backup' }
-    Log 'PW19 restore latest: dialog distinguishes cloud latest from downloaded id; applied remote backup2 (p3b-cloud2 present)'
-    # explicit clear of WebDAV password, then restore for remaining tests
-    Set-Check $win 'WebDavClearPassword' $true
-    Invoke-Ctl $win 'WebDavSave'
-    Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav cleared pw saved'
-    $viewCleared = Api 'Get' 'webdav/config'
-    if ($viewCleared.password_configured) { throw 'explicit clear did not clear webdav password' }
-    Log 'PW19 explicit clear: password_configured=false after checkbox + save'
-    Set-Check $win 'WebDavClearPassword' $false
-    Set-Secret $win 'WebDavPassword' 'davpass'
-    Invoke-Ctl $win 'WebDavSave'
-    Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav pw restored'
-    Pass 'PW19 WebDAV save/test/upload/pull/restore download/restore latest/clear flows verified'
-    Close-Settings
-
-    $script:step = 'PW22 algo warning'
     # ============================================================ PW22 F55 unknown algo warning + clipboard note
     Open-Settings 'SSH 算法'
     Wait-Text $win 'AlgoMode' '*当前生效*' 'algo loaded'

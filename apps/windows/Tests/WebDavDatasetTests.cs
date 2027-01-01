@@ -103,12 +103,6 @@ internal static class WebDavDatasetTests
             await first.Unlock(true, Guid.NewGuid().ToString("N"), ct);
             string bMaster = Guid.NewGuid().ToString("N");
             await other.Unlock(true, bMaster, ct);
-            var legacy = new JsonObject { ["enabled"] = true, ["url"] = url, ["username"] = "davuser",
-                ["remote_path"] = remote, ["password"] = "davpass", ["sync_password"] = passphrase };
-            await first.SaveWebDavConfig(legacy, ct);
-            await RefuseCodeAsync(() => first.SaveDataset(firstRoute, settings, ct), "target_changed");
-            legacy["remote_path"] = "legacy/b14.json";
-            await first.SaveWebDavConfig(legacy, ct);
             var targetA = (await first.SaveDataset(firstRoute, settings, ct)).ExpectedTarget;
             var targetB = (await other.SaveDataset(secondRoute, settings, ct)).ExpectedTarget;
             string[] scope = DatasetModel.DefaultScope;

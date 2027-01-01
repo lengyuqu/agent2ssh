@@ -225,7 +225,7 @@ public sealed partial class MainWindow
             case "security": _ = LoadRedact(source); break;
             case "notifications" when webhookConfig == null: _ = LoadWebhook(source); break;
             case "terminal": _ = LoadHighlight(source); break;
-            case "webdav": _ = LoadWebDav(source); break;
+            case "webdav": PaintWebDav(); break;
             case "config": PaintConfig(); _ = LoadSnapshots(source); break;
         }
     }

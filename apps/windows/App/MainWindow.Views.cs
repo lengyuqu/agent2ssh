@@ -103,27 +103,7 @@ public sealed partial class MainWindow
     private TextBlock HighlightDetail => SettingsOverlayViewHost.HighlightDetail;
     private TextBlock HighlightStatus => SettingsOverlayViewHost.HighlightStatus;
     private StackPanel SettingsWebDavPane => SettingsOverlayViewHost.SettingsWebDavPane;
-    private TextBlock WebDavMissingNote => SettingsOverlayViewHost.WebDavMissingNote;
     private TextBlock WebDavNotice => SettingsOverlayViewHost.WebDavNotice;
-    private StackPanel WebDavControls => SettingsOverlayViewHost.WebDavControls;
-    private ToggleSwitch WebDavEnabled => SettingsOverlayViewHost.WebDavEnabled;
-    private TextBox WebDavUrl => SettingsOverlayViewHost.WebDavUrl;
-    private TextBox WebDavUsername => SettingsOverlayViewHost.WebDavUsername;
-    private TextBox WebDavRemotePath => SettingsOverlayViewHost.WebDavRemotePath;
-    private PasswordBox WebDavPassword => SettingsOverlayViewHost.WebDavPassword;
-    private CheckBox WebDavClearPassword => SettingsOverlayViewHost.WebDavClearPassword;
-    private PasswordBox WebDavSyncPassword => SettingsOverlayViewHost.WebDavSyncPassword;
-    private CheckBox WebDavClearSyncPassword => SettingsOverlayViewHost.WebDavClearSyncPassword;
-    private TextBox WebDavSecretsState => SettingsOverlayViewHost.WebDavSecretsState;
-    private Button WebDavSave => SettingsOverlayViewHost.WebDavSave;
-    private Button WebDavRefresh => SettingsOverlayViewHost.WebDavRefresh;
-    private Button WebDavTest => SettingsOverlayViewHost.WebDavTest;
-    private Button WebDavPush => SettingsOverlayViewHost.WebDavPush;
-    private Button WebDavPull => SettingsOverlayViewHost.WebDavPull;
-    private Button WebDavRestoreDownload => SettingsOverlayViewHost.WebDavRestoreDownload;
-    private Button WebDavRestoreLatest => SettingsOverlayViewHost.WebDavRestoreLatest;
-    private TextBlock WebDavStatusText => SettingsOverlayViewHost.WebDavStatusText;
-    private TextBlock WebDavPullText => SettingsOverlayViewHost.WebDavPullText;
 
     // TerminalFilesViewHost forwarders
     private TextBlock FileTarget => TerminalFilesViewHost.FileTarget;

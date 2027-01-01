@@ -27,37 +27,6 @@ func saveFixtureHost() {
     _ = wait("host-row-new-profile")
 }
 
-func automatic() {
-    choose("Sync now", id: "tool:webdav-sync")
-    tap("webdav-confirm-cancel")
-    let option = "webdav-auto-backup"
-    let toggle = wait(option)
-    guard (attribute(toggle, kAXValueAttribute) as? NSNumber)?.boolValue == false else {
-        fail("Automatic backup was not off by default")
-    }
-    tap(option)
-    tap("webdav-confirm-cancel")
-    checkpoint("declined")
-    tap(option)
-    tap("webdav-confirm")
-    _ = until("enabled automatic backup") {
-        (attribute(wait(option), kAXValueAttribute) as? NSNumber)?.boolValue == true ? true : nil
-    }
-    checkpoint("enabled")
-    key(13, .maskCommand)
-    bringMainForward()
-    saveFixtureHost()
-    checkpoint("saved")
-    key(43, .maskCommand)
-    _ = wait("config-sync-section")
-    if byID("webdav-auto-status") == nil { labeled("WebDAV", in: wait("config-sync-section")) }
-    if phase == "auto-lost" { _ = wait("webdav-auto-review") }
-    let expected = phase == "auto-lost" ? "已暂停" : phase == "auto-changed" ? "已变化" : "备份成功"
-    _ = until("automatic backup status " + expected) {
-        byID("webdav-auto-status").map(readText)?.contains(expected) == true ? true : nil
-    }
-}
-
 func answerPrompts() {
     checkpoint("prompt-start")
     var seen = Set<String>()
@@ -121,8 +90,6 @@ _ = wait("host-row-poc")
 settleUI(0.65)
 if phase.hasPrefix("peer-") && phase != "peer-limited" { usePeer() }
 switch phase {
-case "auto-change", "auto-lost", "auto-changed":
-    automatic()
 case "peer-team", "peer-import", "peer-preview":
     let name = phase == "peer-team" ? "ssh_config_export" : phase == "peer-import" ? "ssh_config_import" : "ssh_config_import_preview"
     tool(name)

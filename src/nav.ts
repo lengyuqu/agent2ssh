@@ -6,7 +6,6 @@ import {
   Boxes,
   Camera,
   Clapperboard,
-  Cloud,
   FolderOpen,
   HelpCircle,
   History,
@@ -46,7 +45,6 @@ export const MODULES = [
   { id: "tunnels", label: "Tunnels", icon: ArrowLeftRight },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "mcp-agents", label: "MCP/CLI", icon: Bot },
-  { id: "sync", label: "Sync", icon: Cloud },
   { id: "keys", label: "Keys", icon: Key },
   { id: "playbooks", label: "Playbooks", icon: BookOpen },
   { id: "audit", label: "Audit", icon: History },
@@ -84,7 +82,7 @@ export const SIDEBAR_GROUPS: ReadonlyArray<{
     title: "Fleet",
     modules: ["hosts", "topology", "containers", "proxies", "keys"],
   },
-  { title: "System", modules: ["mcp-agents", "sync", "config"] },
+  { title: "System", modules: ["mcp-agents", "config"] },
   { title: "", modules: ["help"], pinBottom: true },
 ];
 
@@ -130,8 +128,6 @@ export const RELATED_MODULES: Partial<Record<ModuleId, ModuleId[]>> = {
   keys: ["hosts"],
   audit: ["hosts", "approvals"],
   approvals: ["execute", "audit"],
-  sync: ["config"],
-  config: ["sync"],
   containers: ["terminal", "hosts"],
   "resident-sessions": ["terminal", "containers"],
 };

@@ -96,12 +96,6 @@ python3 -B scripts/host-context/compat.py --helpers /path/to/candidate --baselin
 
 以上均不替代两款实际 Harness 的独立会话接力、人工审批与原生窗口验收。
 
-## WebDAV 备份与自动同步
-
-这是 V1 回归。构建三件套后运行 `python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug`。使用 Python 3.11+、两个独立配置、真实 daemon 和 CLI、只监听 127.0.0.1 的内存 WebDAV 服务。测试仅在本地子进程显式允许回环 HTTP。覆盖密文上传、下载与恢复、撤销、状态合并、历史、配置隔离、同条分叉、ETag 竞争、无 ETag 回查、短写及中途本地编辑。不会访问已配置的 WebDAV 目标。
-
-顺序回归使用特意打乱 UUID 排序的记忆序列，逐页比较备份前后的搜索结果。自动合并沿用云端已发布的顺序，再按本机追加顺序加入尚未发布的条目。搜索从最新追加的条目开始，编辑已有条目不会移动它。合并改变已有位置时，旧分页游标会失效，需重新从第一页查询。旧备份若只留下 UUID 排序，无法单凭备份还原更早的写入顺序。
-
 ## WebDAV V2 操作与复验
 
 ### 选择目标和首次接入
@@ -152,20 +146,7 @@ jq -e --arg id "$conflict_id" '
 
 如果 `apply` 断线、报告 `outcome_unknown` 或等待本机恢复，先在原服务回查保存的请求 ID。若另一台设备已经轮换口令，请保持原目标、账号及 HTTP 凭据不变，只填写新的同步口令。服务会读取同一个头，确认原同步口令失效且新口令能认证该数据集，再保存并回查原请求。命令行需手动执行 `operation --request-id` 回查。若当前已认证的头明确以原候选提交为父提交，回执可以确认原上传。此时如返回 `blocked`、`remote.status=verified_head` 和 `error=plan_stale`，说明旧计划不宜继续应用到本机。重新预览和确认同步，按需重新开启自动同步。缺少可证明的关联时保留未知状态，勿盲目补发。
 
-### 迁移 V1、创建和恢复历史备份
-
-桌面 V1 先在同一服务的旧备份页点下载并校验，取得原下载 ID。仅在原配对 `hosts.json` 和含凭据的 `secrets.enc` 可用、凭据库已解锁时，给 `legacy-desktop` 加 `--use-paired-source`。旧档中未指定 SSH 用户名的连接可同时使用 `--accounts-file` 补全账号。文件按连接别名映射到该连接的登录用户名，例如 `{"demo-host":"operator"}`。已有明确用户名的连接不要列入，文件中不填密码。仅有旧档时，默认导入非秘密部分，缺项计入 `needs_credentials`。V1 CLI 分文件迁移由 daemon 按已配置的 `webdav.toml` 或 daemon 的环境读取，传入的 URL 必须与其原目标相符，且分文件必须是校验通过的同一版本。原来仅写在 `webdav push` 命令行的选项需要先在服务所在设备配置。
-
-```bash
-read -r -p 'V1 桌面已校验下载 ID: ' legacy_download_id
-agent2ssh webdav v2 download legacy-desktop "$legacy_download_id" --json
-
-read -r -p 'V1 CLI 已保存的 WebDAV URL: ' legacy_cli_url
-agent2ssh webdav v2 download legacy-cli --url "$legacy_cli_url" --json
-```
-
-两种旧档任选对应的下载命令，记下新返回的 `download_id`，按下面的 `restore` 命令预览并应用合并。恢复在本机完成。核对导入结果后另行预览首次接入或同步，向独立 V2 路径发布。保留 V1 格式、路径和原始密文。原样恢复 V1 时，使用旧桌面备份页或原 CLI 对应的 `webdav legacy` 操作。历史的 `webdav decrypt` 只读取 V1 桌面加密格式。
-
+### 创建和恢复历史备份
 V2 备份使用 `backup plan` 生成计划，核对范围后按前述 `apply` 命令提交。备份 ID 可从回执的 `remote.backup_id` 或 `backup list` 取得。列表不可用时可直接指定已知 ID。
 
 ```bash
@@ -206,17 +187,14 @@ AGENT2SSH_CONFIG_DIR="$rollback_config" /path/to/previous/agent2ssh webdav statu
 ```sh
 cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon \
   --bin agent2ssh --bin agent2ssh-daemon --bin agent2ssh-mcp
-python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug
-python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_daemon.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_p1.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug
 python3 -m venv /tmp/agent2ssh-wdv-venv
 /tmp/agent2ssh-wdv-venv/bin/python -m pip install 'paramiko==4.0.0'
-/tmp/agent2ssh-wdv-venv/bin/python -B scripts/host-context/webdav_v2.py --helpers src-tauri/target/debug \
-  --legacy-helpers /path/to/previous
+/tmp/agent2ssh-wdv-venv/bin/python -B scripts/host-context/webdav_v2.py --helpers src-tauri/target/debug
 ```
 
 G5 回归脚本 `webdav_v2_p1.py` 使用两个真实 daemon，验证本机历史恢复已删除主机、凭据与记忆（含删除已同步和未同步两条路径）、密码清除与补录、四种定义删除、带密码代理同名重建、组成员并发移动、写入中断与重试、轮换口令后的原请求回查。两个依赖目录写权限的测试需要非 root 的 POSIX 环境。Rust 事务测试另在落盘中途终止子进程，核对重启恢复结果。
 
-V1 基线的跨库恢复和全量冲突拒绝是预期结果，应核对拒绝原因及零 PUT。V2 增加各端独立凭据库、真实合成 SSH 认证、分项冲突、条件竞争和中断恢复等断言。跨设备验收需在两台实际设备使用测试账号、专用 WebDAV 目录和独立配置，记录候选构建 SHA、数据集和提交 ID、脱敏对象数量、认证结果及读写次数。检查首次接入、离线并改、单条冲突时无关记忆能继续同步、重启后收敛，并在最终无变更轮次验证零 PUT。须等待一次完整的后台同步周期，期间不点立即同步。未执行的设备、提供商或后台周期逐项标为待验。Windows 需在实际 Windows 主机运行原生脚本。 [Windows 验收命令](../../apps/windows/README.md#webdav-v2-多端同步)
+实体跨设备验收应使用两台设备、专用 WebDAV 目录和独立配置。

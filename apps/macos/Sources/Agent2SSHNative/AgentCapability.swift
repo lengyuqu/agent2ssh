@@ -13,7 +13,7 @@ enum AgentCapability: String, CaseIterable, Sendable {
     // P3 capabilities, each judged on its own marker.
     case configSnapshots = "config.snapshots"
     case configTemplates = "config.templates"
-    case webdavSync = "webdav.sync"
+    case webdavSync = "webdav.dataset.v2"
     case containersDiscover = "containers.discover"
     case redactClipboard = "redact.clipboard"
 

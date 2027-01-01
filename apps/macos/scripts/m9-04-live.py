@@ -148,7 +148,7 @@ def seed_recording(peer, host):
     return recording
 
 
-def protocol(gateway, first, second, legacy, relay, dav, webhook):
+def protocol(gateway, first, second, legacy, relay, webhook):
     binding, a = gateway.bind("qa-first")
     second_binding, b = gateway.bind("qa-second")
     old, old_prefix = gateway.bind("qa-legacy")
@@ -223,35 +223,13 @@ def protocol(gateway, first, second, legacy, relay, dav, webhook):
     assert send(f"/config/snapshots/{snapshot['id']}", "DELETE")["deleted"]
 
     first.request("/secrets/unlock", "POST", {"intent": "initialize", "password": secrets.token_urlsafe(22)})
-    backup_password = secrets.token_urlsafe(22)
-    configured = send("/webdav/config", "PUT", {
-        "enabled": True, "url": dav.base_url, "username": dav.user, "password": dav.password,
-        "sync_password": backup_password, "remote_path": "m904-backup.a2s",
-    })
-    assert configured["password_configured"] and configured["sync_password_configured"]
-    assert backup_password not in json.dumps(configured) and dav.password not in json.dumps(configured)
-    assert not gateway.request(b + "/webdav/config")["configured"]
-    expected = {key: configured[key] for key in ("url", "username", "remote_path", "enabled")}
-    target = {"expected_target": expected}
-    for operation in ("test", "push", "pull", "restore"):
-        send(f"/webdav/{operation}", "POST", {}, 412)
-    send("/webdav/push", "POST", {"expected_target": expected | {"remote_path": "stale.a2s"}}, 412)
-    assert send("/webdav/test", "POST", target)["last_success"]
-    assert send("/webdav/push", "POST", target)["last_success"]
-    encrypted = dav.object("/m904-backup.a2s")
-    assert encrypted and backup_password.encode() not in encrypted
-    downloaded = send("/webdav/pull", "POST", target)
-    assert Path(downloaded["path"]).is_relative_to(first.profile)
-    restored = send("/webdav/restore", "POST", target | {"download_id": downloaded["id"]})
-    assert restored["source"] == "download" and restored["backup_id"]
-
     _, fault = gateway.bind("qa-receipt")
     lost = gateway.request(fault + "/config/snapshots", "POST", {"label": "m904-lost"}, 502)
     assert lost["code"] == "remote_service_receipt_unknown"
     assert sum(row["label"] == "m904-lost" for row in gateway.request(b + "/config/snapshots")) == relay.delivered == 1
     assert not gateway.request("/config/snapshots")
     assert not [row for row in legacy.request("/config/snapshots") if row["label"] == "m904-lost"]
-    print("PASS seven settings families, peer-only writes, drift, scoped and old peers, single write after receipt loss", flush=True)
+    print("PASS six settings families, peer-only writes, drift, scoped and old peers, single write after receipt loss", flush=True)
 
 
 def native_ui(options, gateway, first, second, fixture, recording):
@@ -314,8 +292,6 @@ allowed_hosts = ["m904"]
 ''')
         relay = ReceiptLossRelay(second)
         stack.callback(relay.close)
-        dav = FIXTURES["DavServer"](password=secrets.token_urlsafe(22))
-        stack.callback(dav.close)
         webhook = FIXTURES["WebhookServer"]()
         stack.callback(webhook.close)
         gateway.register([
@@ -329,7 +305,7 @@ allowed_hosts = ["m904"]
         for service in (first, second, legacy, gateway):
             service.start()
         assert CAPABILITY in gateway.health["capabilities"] and CAPABILITY not in legacy.health["capabilities"]
-        protocol(gateway, first, second, legacy, relay, dav, webhook)
+        protocol(gateway, first, second, legacy, relay, webhook)
         if not options.api_only:
             recording = seed_recording(first, "m904-visible-recording")
             native_ui(options, gateway, first, second, root, recording)

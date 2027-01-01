@@ -47,8 +47,6 @@ export function moduleSubtitle(module: ModuleId, ctx: SubtitleContext): ModuleSu
       return { text: "Local terminal recordings" };
     case "activity":
       return { text: "Live agent and execution events" };
-    case "sync":
-      return { text: "WebDAV sync and remote copies" };
     case "config":
       return { text: "Saved configuration snapshots" };
     case "mcp-agents":

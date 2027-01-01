@@ -588,15 +588,6 @@ function Dav-Has([string]$Path) {
     $want = $Path.TrimStart('/')
     return @($st.objects.PSObject.Properties.Name | Where-Object { $_.TrimStart('/') -eq $want }).Count -gt 0
 }
-function Save-WebDavRemote([string]$RemotePath) {
-    Select-Category 'WebDAV 备份'
-    Set-Value $script:app.Window 'WebDavRemotePath' $RemotePath
-    Invoke-Ctl $script:app.Window 'WebDavSave'
-    Wait-Until {
-        (Get-CtlText $script:app.Window 'WebDavNotice') -like '*已保存 WebDAV 配置*' -and
-        (Get-Ctl $script:app.Window 'WebDavPush').Current.IsEnabled
-    } "save WebDAV remote $RemotePath" 12
-}
 function Stop-ProcessTree($proc) {
     if (!$proc -or $proc.HasExited) { return $false }
     try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch { }
@@ -777,7 +768,7 @@ try {
     $script:token = (Get-Content -Raw -LiteralPath (Join-Path $cfg 'daemon.token')).Trim()
     $script:daemonPid = $health.pid
     $caps = @($health.capabilities)
-    foreach ($cap in 'config.snapshots', 'config.templates', 'webdav.sync', 'containers.discover', 'redact.clipboard',
+    foreach ($cap in 'config.snapshots', 'config.templates', 'webdav.dataset.v2', 'containers.discover', 'redact.clipboard',
         'playbooks.dry_run_expected', 'playbooks.run_expected') {
         if ($caps -notcontains $cap) { throw "daemon missing capability $cap" }
     }
@@ -1378,165 +1369,6 @@ try {
         Log "O3/V4 confirm-open instance switch: pid $oldPid -> $newPid, UI shows management status daemon $newPid; import POSTs=$pSwitch, new-instance host=$cSwitch, notice=[$($noticeSwitch -replace '\s+',' ')]; old preview not confirmable"
         Proxy-Clear
 
-        # ---- WebDAV O3: configure isolated backup target
-        Select-Category 'WebDAV 备份'
-        Wait-Text $win 'WebDavStatusText' '*配置*' 'webdav pane loaded'
-        Set-Value $win 'WebDavUrl' $davBase
-        Set-Check $win 'WebDavEnabled' $true
-        Set-Value $win 'WebDavUsername' 'davuser'
-        Set-Value $win 'WebDavRemotePath' '/p3c/upload-slow.json'
-        Set-Secret $win 'WebDavPassword' 'davpass'
-        Set-Secret $win 'WebDavSyncPassword' 'sync-secret-1'
-        Invoke-Ctl $win 'WebDavSave'
-        Wait-Text $win 'WebDavNotice' '*已保存 WebDAV 配置*' 'webdav config saved'
-        Wait-Until { (Get-Ctl $win 'WebDavPush').Current.IsEnabled } 'webdav push enabled' 8
-
-        # ---- O3-7 slow upload succeeds with feedback + elapsed
-        Proxy-Reset
-        Proxy-Set @{ '/webdav/push' = @{ exact = $true; mode = 'delay'; seconds = 2.5; method = 'POST' } }
-        $swU = [Diagnostics.Stopwatch]::StartNew()
-        Invoke-Ctl $win 'WebDavPush'
-        Wait-DialogOpen
-        if ((Get-CtlText $win 'ManagementDialogBody') -notlike '*remote*' -and (Get-CtlText $win 'ManagementDialogBody') -notlike '*远端路径*') { throw 'upload confirm body missing remote path' }
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        $tU = $swU.ElapsedMilliseconds
-        Wait-Text $win 'ManagementDialogMessage' '*正在提交给 daemon*' 'upload first feedback' 3
-        $uFirst = $swU.ElapsedMilliseconds - $tU
-        Wait-Text $win 'ManagementDialogMessage' '*仍在等待*' 'upload elapsed feedback' 5
-        $uElapsed = $swU.ElapsedMilliseconds - $tU
-        if ((Get-CtlText $win 'ManagementDialogMessage') -notlike '*upload-slow.json*') { throw "upload waiting message missing remote target: [$((Get-CtlText $win 'ManagementDialogMessage') -replace '\s+',' ')]" }
-        if (!$win.Current.IsEnabled -or (Get-StopButton).Current.IsEnabled -ne $true) { throw 'upload stop button unavailable' }
-        Wait-DialogClosed 10
-        $uTotal = $swU.ElapsedMilliseconds - $tU
-        Wait-Text $win 'WebDavNotice' '*上传成功*' 'upload slow success notice' 8
-        $pU = Proxy-Count '/webdav/push' 'POST'
-        if ($pU -ne 1 -or !(Dav-Has '/p3c/upload-slow.json')) { throw "upload slow posts=$pU dav=$((Dav-Has '/p3c/upload-slow.json'))" }
-        Log "O3 slow upload: confirm->first feedback ${uFirst}ms, elapsed-feedback ${uElapsed}ms, done ${uTotal}ms; POSTs=$pU; DAV object=/p3c/upload-slow.json present; notice=[$((Get-CtlText $win 'WebDavNotice') -replace '\s+',' ')]"
-        Proxy-Clear
-
-        # ---- O3-8 upload cancel before confirm zero request / zero remote change
-        Save-WebDavRemote '/p3c/upload-cancel.json'
-        Proxy-Reset
-        Invoke-Ctl $win 'WebDavPush'
-        Wait-DialogOpen
-        Cancel-Dialog
-        Wait-Text $win 'WebDavNotice' '*已取消上传*' 'upload cancel notice' 5
-        if ((Proxy-Count '/webdav/push' 'POST') -ne 0 -or (Dav-Has '/p3c/upload-cancel.json')) { throw 'upload cancel touched remote' }
-        Log 'O3 upload cancel before confirm: POSTs=0, no DAV object, notice 已取消上传'
-        Proxy-Clear
-
-        # ---- O3-9 upload stop-wait: unknown result, side effect may exist, no retry
-        Save-WebDavRemote '/p3c/upload-stop.json'
-        Proxy-Reset
-        Proxy-Set @{ '/webdav/push' = @{ exact = $true; mode = 'delay'; seconds = 15; method = 'POST' } }
-        $swUS = [Diagnostics.Stopwatch]::StartNew()
-        Invoke-Ctl $win 'WebDavPush'
-        Wait-DialogOpen
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        Wait-Text $win 'ManagementDialogMessage' '*仍在等待*' 'upload stop-wait waiting shown' 5
-        $stopClickU = $swUS.ElapsedMilliseconds
-        $stopLabelU = Click-DialogStop
-        Wait-DialogClosed 4
-        $exitU = $swUS.ElapsedMilliseconds - $stopClickU
-        Wait-Until { $n = Get-CtlText $win 'WebDavNotice'; $n -like '*已停止等待上传*' -or $n -like '*上传未确认*' } 'upload stop-wait notice' 8
-        $nStopU = Get-CtlText $win 'WebDavNotice'
-        if ($nStopU -notlike '*可能已发送并生效*' -or $nStopU -notlike '*结果未知*') { throw "upload stop-wait wording: $nStopU" }
-        $pUS = Proxy-Count '/webdav/push' 'POST'
-        if ($pUS -ne 1 -or !(Dav-Has '/p3c/upload-stop.json')) { throw "upload stop-wait posts=$pUS dav=$((Dav-Has '/p3c/upload-stop.json'))" }
-        if ((Get-Ctl $win 'WebDavSave').Current.IsEnabled -ne $true) { throw 'webdav busy stuck after stop-wait upload' }
-        Start-Sleep -Milliseconds 1200
-        if ((Proxy-Count '/webdav/push' 'POST') -ne 1) { throw 'upload stop-wait retried' }
-        Log "O3 upload stop-wait: stop->dialog gone ${exitU}ms; [$($stopLabelU -replace '\s+',' ')]; POSTs=$pUS; DAV=/p3c/upload-stop.json present; notice=[$($nStopU -replace '\s+',' ')]"
-        Proxy-Clear
-
-        # ---- O3-10 upload lost response: dialog unknown result, close, refresh, no retry
-        Save-WebDavRemote '/p3c/upload-lost.json'
-        Proxy-Reset
-        Proxy-Set @{ '/webdav/push' = @{ exact = $true; mode = 'drop'; seconds = 0; method = 'POST'; times = 1 } }
-        Invoke-Ctl $win 'WebDavPush'
-        Wait-DialogOpen
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        Wait-Text $win 'ManagementDialogMessage' '*结果待确认*' 'upload lost dialog message' 8
-        $msgLostU = Get-CtlText $win 'ManagementDialogMessage'
-        if ($msgLostU -notlike '*未自动重试*' -or $msgLostU -notlike '*回读核对*') { throw "upload lost dialog wording: $msgLostU" }
-        if ((Wait-Ctl $win 'PrimaryButton').Current.IsEnabled) { throw 'upload lost dialog primary re-enabled' }
-        Cancel-Dialog
-        Wait-Until { $n = Get-CtlText $win 'WebDavNotice'; $n -like '*上传未确认*' } 'upload lost notice after close' 8
-        $nLostU = Get-CtlText $win 'WebDavNotice'
-        if ($nLostU -notlike '*可能已发送并生效*') { throw "upload lost notice wording: $nLostU" }
-        $pLU = Proxy-Count '/webdav/push' 'POST'
-        if ($pLU -ne 1 -or !(Dav-Has '/p3c/upload-lost.json')) { throw "upload lost posts=$pLU dav=$((Dav-Has '/p3c/upload-lost.json'))" }
-        Log "O3 upload lost response: dialog/notice both say result unknown; POSTs=$pLU; DAV=/p3c/upload-lost.json present; notice=[$($nLostU -replace '\s+',' ')]"
-        Proxy-Clear
-
-        # ---- Restore via downloaded id: prepare remote backup containing a sentinel host
-        Save-WebDavRemote '/p3c/restore-base.json'
-        [void](Api 'Put' 'hosts' @{ intent = 'create'; host = @{ name = 'p3c-restore-sentinel'; host = '127.0.0.3'; port = 22; user = 'u' } })
-        Proxy-Reset
-        Invoke-Ctl $win 'WebDavPush'
-        Wait-DialogOpen
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        Wait-Text $win 'WebDavNotice' '*上传成功*' 'restore base upload' 8
-        if (!(Dav-Has '/p3c/restore-base.json')) { throw 'restore base upload missing on DAV' }
-        [void](Api 'Delete' 'hosts/p3c-restore-sentinel')
-        if ((Host-Count 'p3c-restore-sentinel') -ne 0) { throw 'sentinel not deleted before pull' }
-        Invoke-Ctl $win 'WebDavPull'
-        Wait-Text $win 'WebDavNotice' '*已下载并校验备份*' 'pull before restore' 10
-        $pullText = Get-CtlText $win 'WebDavPullText'
-        if ($pullText -notmatch '(download-[0-9A-Za-z-]+)') { throw "no download id after pull: $pullText" }
-        $pullId = $Matches[1]
-        if (!(Get-Ctl $win 'WebDavRestoreDownload').Current.IsEnabled) { throw 'restore-download disabled after pull' }
-        Proxy-Reset
-        Proxy-Clear
-
-        # ---- O3-11 restore stop-wait: unknown result, side effect may have happened, snapshot check
-        $snapBeforeRestore = @(Api-Array 'Get' 'config/snapshots').Count
-        Proxy-Set @{ '/webdav/restore' = @{ exact = $true; mode = 'delay'; seconds = 15; method = 'POST' } }
-        Invoke-Ctl $win 'WebDavRestoreDownload'
-        Wait-DialogOpen
-        if ((Get-CtlText $win 'ManagementDialogBody') -notlike "*$pullId*") { throw 'restore confirm body missing download id' }
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        Wait-Text $win 'ManagementDialogMessage' '*仍在等待*' 'restore stop-wait waiting shown' 5
-        if ((Get-CtlText $win 'ManagementDialogMessage') -notlike "*$pullId*") { throw 'restore waiting message missing target download id' }
-        $stopClickR = [Diagnostics.Stopwatch]::StartNew()
-        $stopLabelR = Click-DialogStop
-        Wait-DialogClosed 4
-        $exitR = $stopClickR.ElapsedMilliseconds
-        Wait-Until { $n = Get-CtlText $win 'WebDavNotice'; $n -like '*已停止等待恢复*' -or $n -like '*恢复未确认*' } 'restore stop-wait notice' 8
-        $nStopR = Get-CtlText $win 'WebDavNotice'
-        if ($nStopR -notlike '*可能已发送*' -or $nStopR -notlike '*结果未知*') { throw "restore stop-wait wording: $nStopR" }
-        $pR = Proxy-Count '/webdav/restore' 'POST'
-        $cR = Host-Count 'p3c-restore-sentinel'
-        $snapAfter = @(Api-Array 'Get' 'config/snapshots').Count
-        if ($pR -ne 1) { throw "restore stop-wait posts=$pR" }
-        if ((Get-Ctl $win 'WebDavSave').Current.IsEnabled -ne $true) { throw 'webdav busy stuck after stop-wait restore' }
-        Start-Sleep -Milliseconds 1200
-        if ((Proxy-Count '/webdav/restore' 'POST') -ne 1) { throw 'restore stop-wait retried' }
-        Log "O3 restore stop-wait: stop->dialog gone ${exitR}ms; [$($stopLabelR -replace '\s+',' ')]; POSTs=$pR; sentinel host=$cR; snapshots $snapBeforeRestore->$snapAfter; notice=[$($nStopR -replace '\s+',' ')]"
-        Proxy-Clear
-
-        # ---- O3-12 restore lost response: unknown plus sentinel restored, no resend
-        if ((Host-Count 'p3c-restore-sentinel') -ne 0) { [void](Api 'Delete' 'hosts/p3c-restore-sentinel') }
-        Proxy-Reset
-        Proxy-Set @{ '/webdav/restore' = @{ exact = $true; mode = 'drop'; seconds = 0; method = 'POST'; times = 1 } }
-        Invoke-Ctl $win 'WebDavRestoreDownload'
-        Wait-DialogOpen
-        Click-Rect (Wait-Ctl $win 'PrimaryButton').Current.BoundingRectangle $script:hw
-        Wait-Text $win 'ManagementDialogMessage' '*结果待确认*' 'restore lost dialog message' 8
-        $msgLostR = Get-CtlText $win 'ManagementDialogMessage'
-        if ($msgLostR -notlike '*未自动重试*') { throw "restore lost dialog wording: $msgLostR" }
-        Cancel-Dialog
-        Wait-Until { $n = Get-CtlText $win 'WebDavNotice'; $n -like '*恢复未确认*' } 'restore lost notice after close' 8
-        $nLostR = Get-CtlText $win 'WebDavNotice'
-        if ($nLostR -notlike '*可能已发送并生效*') { throw "restore lost notice wording: $nLostR" }
-        $pLR = Proxy-Count '/webdav/restore' 'POST'
-        $cLR = Host-Count 'p3c-restore-sentinel'
-        if ($pLR -ne 1 -or $cLR -ne 1) { throw "restore lost posts=$pLR sentinel=$cLR" }
-        if ((Get-Ctl $win 'WebDavSave').Current.IsEnabled -ne $true) { throw 'webdav busy stuck after lost restore' }
-        Log "O3 restore lost response: dialog/notice say result unknown; POSTs=$pLR; sentinel restored=$cLR; notice=[$($nLostR -replace '\s+',' ')]"
-        Proxy-Clear
-        Snap (Join-Path $shots '17-o3-webdav-restore.png')
-        Pass 'O3 management waits: import/upload/restore slow-success, cancel zero-write, stop-wait unknown + read-back, double-click once, lost response unknown/no retry, read-back failure, confirm-open instance switch'
     }
 
     $script:step = 'Clipboard'
@@ -1994,28 +1826,6 @@ try {
             $script:step = "V3 simulated $Label"
             return Start-AppAgainst "127.0.0.1:$proxyPort" $cfg
         }
-        # A daemon can support desktop backups but silently ignore expected_target. Even
-        # with a usable saved config and a downloaded backup, no write can be confirmed.
-        [void](Api 'Put' 'webdav/config' @{
-            enabled = $true; url = $davBase; remote_path = 'p3c/legacy.json'
-            username = 'davuser'; password = 'davpass'; sync_password = 'sync-secret-1'
-        })
-        [void](Api 'Post' 'webdav/push' @{})
-        $win = Start-AppWithCapabilities @('webdav.expected_target') 'webdav.sync only'
-        Wait-Text $win 'FocusLabel' '*终端已聚焦*' 'WebDAV legacy app ready'
-        Open-Settings 'WebDAV 备份'
-        Wait-Text $win 'WebDavMissingNote' '*webdav.expected_target*' 'WebDAV target upgrade notice'
-        Invoke-Ctl $win 'WebDavPull'
-        Wait-Text $win 'WebDavNotice' '*已下载并校验备份*' 'legacy WebDAV download remains available'
-        Wait-Until { (Get-Ctl $win 'WebDavRefresh').Current.IsEnabled } 'download complete'
-        foreach ($id in 'WebDavPush','WebDavRestoreDownload','WebDavRestoreLatest') {
-            if ((Wait-Ctl $win $id).Current.IsEnabled) { throw "unguarded WebDAV action enabled: $id" }
-        }
-        if ((Proxy-Count '/webdav/push' 'POST') -or (Proxy-Count '/webdav/restore' 'POST')) {
-            throw 'unguarded WebDAV write sent'
-        }
-        Log 'V3 webdav.sync without expected_target: downloaded successfully, upload and both restores disabled'
-        Close-Settings
         foreach ($combo in @(
             @{ Label = 'dry-missing'; Remove = @('playbooks.dry_run_expected'); ExpectMissing = 'playbooks.dry_run_expected'; ExpectOther = 'playbooks.run_expected' },
             @{ Label = 'run-missing'; Remove = @('playbooks.run_expected'); ExpectMissing = 'playbooks.run_expected'; ExpectOther = 'playbooks.dry_run_expected' }
@@ -2088,11 +1898,11 @@ try {
             Invoke-WebRequest @p
         }
         $oldProbe = @{}
-        foreach ($route in 'algo/prefs','redact/rules','webhook/config','highlight/rules','config/snapshots','webdav/config','containers/runtimes') {
+        foreach ($route in 'algo/prefs','redact/rules','webhook/config','highlight/rules','config/snapshots','containers/runtimes') {
             $oldProbe[$route] = (Old-Raw 'Get' $route).StatusCode
         }
         Log ("V3 old route statuses: " + (@($oldProbe.Keys | Sort-Object | ForEach-Object { "$_=$($oldProbe[$_])" }) -join ' '))
-        $missing = @('config.snapshots','config.templates','webdav.sync','containers.discover','redact.clipboard',
+        $missing = @('config.snapshots','config.templates','webdav.dataset.v2','containers.discover','redact.clipboard',
             'playbooks.dry_run_expected','playbooks.run_expected') | Where-Object { $oldCaps -notcontains $_ }
         Log "V3 missing new capabilities: $($missing -join ',')"
         # Pre-create one playbook on the old daemon through its own API (if it supports it).
@@ -2125,17 +1935,6 @@ try {
             if ($snapCreate -and $snapCreate.Current.IsEnabled) { throw 'old daemon: snapshot create enabled' }
             if (!$snapCreate -or $snapCreate.Current.IsOffscreen) { Log "V3 config pane: snapshot/template block hidden; note=[$($snapMissing -replace '\s+',' ')]" }
             else { Log "V3 config pane: snapshot create disabled; note=[$($snapMissing -replace '\s+',' ')]" }
-        }
-        if ($missing -contains 'webdav.sync' -or $oldProbe['webdav/config'] -eq 404) {
-            Select-Category 'WebDAV 备份'
-            Wait-Until {
-                $t = Get-CtlText $win 'WebDavMissingNote'
-                $t -like '*未声明*' -or $t -like '*不支持*' -or $t -like '*禁用*'
-            } "V3 webdav missing note (text=[$(Get-CtlText $win 'WebDavMissingNote')])" 10
-            $webNote = Get-CtlText $win 'WebDavMissingNote'
-            $webSave = Get-Ctl $win 'WebDavSave'
-            if ($webSave -and $webSave.Current.IsEnabled) { throw 'old daemon: WebDAV save enabled' }
-            Log "V3 WebDAV pane disabled on old daemon; note=[$($webNote -replace '\s+',' ')]"
         }
         foreach ($item in @(
             @{ Cat = 'SSH 算法'; Route = 'algo/prefs'; Status = 'AlgoMode'; Save = 'AlgoSave' },

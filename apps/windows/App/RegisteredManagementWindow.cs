@@ -56,9 +56,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         (Button("一次性执行", "LocalExec"), "local_exec"),
         (Button("服务活动", "Activity"), "activity"),
         (Button("连接", "Connections"), "connections"),
-        (Button("旧版 WebDAV 设置", "WebDav"), "webdav"),
         (Button("WebDAV V2…", "WebDavV2"), "webdav-v2"),
-        (Button("WebDAV 立即同步…", "WebDavPush"), "webdav-push"),
     ];
     private readonly Button proxyForHost = Button("定位该主机的代理", "ProxyForHost");
     private readonly Button files = Button("打开该主机的文件", "Files");
@@ -76,7 +74,7 @@ internal sealed partial class RegisteredManagementWindow : Window
 
     internal bool Busy => busy || dialog != null;
     internal bool HasUnknown => pending != null;
-    internal bool HasDraft => WebDavEdited || (section == "local_exec" && execCommand.Text.Length != 0);
+    internal bool HasDraft => (section == "local_exec" && execCommand.Text.Length != 0);
 
     internal RegisteredManagementWindow(MainWindow owner,
         Func<RegisteredConnectionBinding, string, string, Task<string?>> navigate)
@@ -109,7 +107,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         Row(root, Bar(refresh, readback, acknowledge, close));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
-        UiTheme.ToolActions(primary: [palette, davSave], quiet: [refreshServices, close], danger: [davRestore, davLatest]);
+        UiTheme.ToolActions(primary: [palette], quiet: [refreshServices, close], danger: []);
         UiTheme.ToolStatus(status, sourceText);
 
         foreach (var (button, tool) in routes)
@@ -250,7 +248,7 @@ internal sealed partial class RegisteredManagementWindow : Window
     internal async Task<string?> OpenAsync(RegisteredConnectionBinding binding, string tool, string arguments)
     {
         if (closed || Busy || HasUnknown) return "登记服务管理窗口有操作进行中或结果待核对。";
-        if (HasDraft) return WebDavEdited ? WebDavModel.DraftNotice : "请先处理一次性执行草稿。";
+        if (HasDraft) return "请先处理一次性执行草稿。";
         Activate();
         return await Run(async () =>
         {
@@ -266,7 +264,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         if (current is not { } selected || broker is not { } source || !NavigationCurrent(selected.Connection)) return;
         if (HasDraft)
         {
-            status.Text = WebDavEdited ? WebDavModel.DraftNotice : "请先提交命令或清空一次性执行草稿。";
+            status.Text = "请先提交命令或清空一次性执行草稿。";
             return;
         }
         await Run(async () =>
@@ -287,7 +285,7 @@ internal sealed partial class RegisteredManagementWindow : Window
             if (NavigationCurrent(target.Connection)) status.Text = $"已定位登记服务「{target.Connection.Alias}」。";
             return;
         }
-        if (tool == "webdav-v2")
+        if (tool is "webdav" or "webdav-v2" or "webdav-push")
         {
             await ShowRegisteredDataset(target);
             return;
@@ -297,20 +295,17 @@ internal sealed partial class RegisteredManagementWindow : Window
         section = tool switch
         {
             "" or "management" => "management",
-            "webdav" or "webdav-push" => "webdav",
             "resident" or "local_exec" or "proxies" or "policies" => tool,
             _ => throw new InvalidOperationException("此登记服务管理窗口不提供该操作。")
         };
         status.Text = "已核对登记服务。";
         await LoadSection(target, args);
-        if (tool == "webdav-push") await ChangeWebDav(RegisteredWebDavAction.Push);
     }
 
     private async Task LoadSection(RegisteredManagementBinding target, JsonElement args = default)
     {
         switch (section)
         {
-            case "webdav": await ShowWebDav(target); break;
             case "resident": await ShowResidents(target, RegisteredManagementModel.StringArgument(args, "id")); break;
             case "local_exec": await ShowExec(target, RegisteredManagementModel.StringArgument(args, "host"),
                 RegisteredManagementModel.StringArgument(args, "command")); break;
@@ -400,7 +395,6 @@ internal sealed partial class RegisteredManagementWindow : Window
         if (!keepSection) section = "management";
         proxySelection = null;
         pane.Children.Clear();
-        ClearWebDav();
         execCommand.Text = "";
         if (execCommand.Parent is Panel parent) parent.Children.Remove(execCommand);
         result.Text = "";
@@ -536,7 +530,6 @@ internal sealed partial class RegisteredManagementWindow : Window
         files.IsEnabled = canNavigate && current?.Files == true && hosts.SelectedItem != null;
         proxyForHost.IsEnabled = canNavigate && current?.CanProxies == true &&
             current.Hosts.Any(host => host.Name == hosts.SelectedItem as string && !string.IsNullOrEmpty(host.ProxyId));
-        PaintWebDav();
         PaintWorkflow();
     }
 

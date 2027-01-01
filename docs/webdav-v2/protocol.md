@@ -12,7 +12,7 @@ A V2 target is an explicitly confirmed collection with this layout relative to t
 | Point-in-time backup | `<same collection>/backups/<backup-id>.a2ssh-v2` | Immutable encrypted snapshot, addressed by an independent ID. Creating a backup leaves the head and common baseline intact. |
 | Transport probe | A fresh, disposable object in the same collection | Check conditional create and stale condition rejection without touching the head or a backup. |
 
-Save a canonical base URL ending in a slash with no user information, query or fragment. The relative head path contains safe ASCII segments, a dedicated `dataset-v2` component and the frozen filename. The service must also ensure the resolved V2 target is distinct from both configured V1 targets and keep the V1 settings separate. Explicit migration checks the chosen destinations before transmitting. Credentials live in the executing service's vault. Its saved WebDAV login password, sync encryption passphrase and local vault unlock each serve a different role.
+Save a canonical base URL ending in a slash with no user information, query or fragment. The relative head path contains safe ASCII segments, a dedicated `dataset-v2` component and the frozen filename. The service must also ensure the resolved V2 target is distinct from both configured V1 targets and keep old backup files intact. Credentials live in the executing service's vault. Its saved WebDAV login password, sync encryption passphrase and local vault unlock each serve a different role.
 
 V2 wire magic is the exact ASCII prefix `AGENT2SSH_ENCRYPTED_DATASET_V2`. WDV-05 reuses the primitives and parameters of the existing backup encryption, with the V2 magic authenticated as associated data. The layout is magic, 16-byte salt, 12-byte nonce, ciphertext and the AES-GCM authentication tag. Old desktop encrypted backups begin with `AGENT2SSH_ENCRYPTED_BACKUP_V1`. The existing CLI decrypt operation accepts only its V1 envelope. Verify the V2 prefix and authenticate the package before parsing its UTF-8 JSON. The authenticated `packageKind` carries either `{"type":"sync_head"}` or `{"type":"backup","backupId":"…"}`. Verify the expected kind, dataset and any requested backup ID before using it. Keep a separately recoverable version when changing the sync passphrase. Publish and read back with the new passphrase before confirming a switch. Re-encryption alone leaves business revision IDs unchanged.
 
@@ -39,7 +39,7 @@ Default scope includes connections, groups, proxies, credentials, managed keys, 
 
 ## Client service and operations
 
-JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset.v2` requires the real executor. Existing `webdav.sync`, `webdav.expected_target`, `webdav.host_context.v1`, `sync_context`, `comparison` and V1 `sync_effect` retain their meanings. Capabilities distinguish the product executor from WebDAV server conditional-write support. Route requests to the selected local or registered service using its own management permission. A failed or offline service stays selected. Clients and scripts cannot retry against a different service.
+JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset.v2` requires the real executor. Capabilities distinguish the product executor from WebDAV server conditional-write support. Route requests to the selected local or registered service using its own management permission. A failed or offline service stays selected. Clients and scripts cannot retry against a different service.
 
 | Endpoint | Contract |
 | --- | --- |
@@ -48,7 +48,7 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 | `GET /webdav/v2/local-backups` | Local administration only. Read the encrypted index for the current target, newest first. Use the returned `download_id` directly in a restore plan. Local IDs use UUIDv8 so expired entries cannot fall through to a cloud download. |
 | `PUT /webdav/v2/local-backups` | Local administration only. Send `expected_target` and `limit` (1–100, default 20). The response contains the updated list after pruning. |
 | `POST /webdav/v2/undo` | Supply the saved target and original operation ID. Undo applies to the selected installation only and requires the latest unchanged transaction. A retry returns the prior result until the next local application. |
-| `POST /webdav/v2/download` | Select a V2 backup ID, a previous desktop download ID or the configured legacy CLI URL. A verified download creates a scoped encrypted copy for a future plan. |
+| `POST /webdav/v2/download` | Select an existing dataset backup ID. A verified download creates a scoped encrypted copy for a future plan. |
 | `POST /webdav/v2/rotate` | Local management archives the previous commit, publishes the new head conditionally, verifies it, then changes the active vault slot. Query with the same operation ID and current target, omitting the new passphrase. |
 | `POST /webdav/v2/plan` | `PlanRequest` supplies the operation, expected target, optional known dataset, scope and download ID for restoration. `Plan` returns the actual dataset ID, short-lived ID, expiration, scope, counts and redacted conflicts. A normal preview has no business writes, SSH login or command execution. |
 | `POST /webdav/v2/apply` | `ApplyRequest` supplies the plan ID, client-generated operation ID, confirmed scope and decisions previously offered for those conflicts. An omitted decision defers the conflict. The conflict object must be in the selected scope. Dependencies may be listed outside that scope and require their own explicit selection before applying changes. Re-entering a value uses the service's ordinary credential input and creates a fresh plan. |
@@ -62,7 +62,7 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 | Join / sync | Conditional creation on a confirmed empty target, or conditional update with accepted changes. | Preview first on join. Receive accepted changes without replacing the existing store. Later sync can run automatically under the confirmed scope and local enable control. |
 | Receive only / upload only | Receive-only does no PUT. Upload-only updates the head if supported and confirmed. | Receipt reflects the selected direction. Advance the common baseline only for values actually shared. |
 | Create backup | Create an independent immutable snapshot. | Record the result without applying it. |
-| Test connection / download verification | Read/probe only. Existing V1 entry points keep their old behavior. | No application or common-baseline update. Download IDs are bound to the service, target and verified package. |
+| Test connection / download verification | Read/probe only. | No application or common-baseline update. Download IDs are bound to the service, target and verified package. |
 | Restore merge / replace scope | Read the designated historical download. The current head is unaffected. | Merge by default. After confirmation, replace only the chosen portable scope. Create a recoverable local snapshot first. |
 | Replace remote | Explicit manual conditional update after showing differences and deletions and preserving an independent copy. | Keep local configuration, apart from the proven publication and per-item bookkeeping. |
 
@@ -72,7 +72,7 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 
 Use `If-None-Match: *` to create a head only for an explicitly confirmed, unbound empty target. Use `If-Match` with a strong ETag on a known head. Revalidate on 412 and retire outdated decisions. A bound head that goes missing is `remote_missing`. A different dataset is `target_changed`. A cached 304 is usable only when the service, target, dataset, common baseline, local generation, material visibility and unresolved items allow it.
 
-Where conditions are ignored, unavailable or unverified, support reading, planning, receiving and independent backups at fresh opaque addresses with read-back. Block sync-head publication and report `conditional_write_unsupported`. A second GET is verification of the observed value. The concurrency guarantee comes from conditional writes.
+If a server ignores HTTP preconditions, require a verified exclusive DAV write lock. A temporary resource must reject writes without the lock, accept a token-bound PUT, return the expected bytes and a strong ETag, and reject the released token. Lock the head, recheck the prior dataset, commit and strong ETag while holding the lock, send the token in the DAV If header, and verify read-back before unlocking. Only a 201 lock with an empty resource permits initialization. If neither mechanism is supported, refuse publication. Independent backups use separate opaque addresses.
 
 Once admitted under the operation lock, a plan cannot be used with a different operation ID. Submit an identical request to recover the original outcome. This rule also covers immutable backup creation, which leaves the shared head unchanged.
 
@@ -93,19 +93,9 @@ Before sending a publication, persist the operation ID, request identity, bound 
 
 Only redacted fixed messages and structured fields go to clients. A package authentication error is not proof that any specific passphrase was mistyped. Keep transient secret values out of logs, diagnostic archives, client DTOs and command output.
 
-## Compatibility matrix
+## Compatibility
 
-| Source / capability | Identification | New client behavior | Legacy behavior |
-| --- | --- | --- | --- |
-| Desktop V1 | Saved `webdav_sync.json` single-object path, commonly `agent2ssh/agent2ssh-sync.json`. Existing V1 encryption magic and `Snapshot.version = 1`. | Use existing desktop reader and integrity checks. Offer a separate V2 plan with the original paired local storage when available. Missing source values become pending for local association or re-entry. Preserve V1 copies. | Existing desktop restore semantics. Local pairing and `guard_restore` remain required. |
-| CLI V1, marker schema 1 | `sync_version.json` with a schema-1 file manifest. No immutable prefix. `files/` contains mutable objects. | Verify the manifest, recheck the marker and reject incomplete or mixed versions before showing an applicable plan. | Existing CLI workflow. |
-| CLI V1, marker schema 2 | Same marker grammar. Current writers set `object_prefix` to versioned objects under `versions/`. When the field is absent the existing reader uses `files/`. The marker version is independent of the V2 dataset schema. | Verify the complete selected immutable version, including file sizes and digests. Migrate into the same logical plan as desktop V1. | Existing CLI workflow. The schema integer alone does not select the V2 dataset reader. |
-| Dataset V2 | Dedicated collection and new envelope, authenticated package kind and `schemaVersion = 2`. | Apply only to the selected saved V2 target. Revalidate the authorization scope for first association, expanded scope or V1 migration. | V1 settings continue to address V1 objects. Existing decrypt does not recognize V2 magic and cannot export the V2 material table. |
-| Unknown package schema or required feature | New envelope, unsupported authenticated structure/feature. | Reject publication or application and retain original bytes. Wrong passphrase, failed reads and unsupported payloads never authorize initialization. | Preserve the V1 configuration and independently selected V1 path. |
-| Daemon without `webdav.dataset.v2` or restricted management access | Selected daemon's capabilities or permissions. | Give an upgrade or access result and stop the V2 operation. No automatic V1 replacement or alternate service fallback. | V1 management behavior remains available according to existing permissions. |
-
-The two V1 readers share the existing manifest allowlist and may contain `host-context.v1.json`. Historical CLI marker entries for `known_hosts.json`, `secrets.enc`, `snippets.json` and `approval_policies.toml` keep the old skip behavior. Never broaden `SYNCABLE_FILES` for this migration. Local repair, templates, team export and existing backups retain their own entry points. Undoing local application uses its paired snapshot. Reversing an already published change creates a new compensating commit.
-
+Only dataset V2 may be configured and synchronized. Legacy archives remain untouched. Offline file decryption is independent of synchronization. Unknown schemas and unsupported capabilities are refused.
 ## Contract fixtures
 
 The four [JSON vectors](../../src-tauri/tests/fixtures/webdav_v2/contract/) contain synthetic data and no material table. They pair local objects and remote metadata with expected client requests and responses. The unit tests load these files directly.
@@ -131,15 +121,12 @@ The components below operate on one authorized target. Their caller still owns a
 
 The [cross-module test](../../src-tauri/src/webdav_v2/interop.rs) uses two separate synthetic vaults, a password-protected key and an actual HTTP loopback WebDAV fixture. It verifies the uploaded ciphertext, operation lookup, download, merge and target-side staging. It also checks that staging leaves the target business files untouched.
 
-The [daemon exchange test](../../scripts/host-context/webdav_v2_daemon.py) uses two isolated daemon installations, synthetic credentials and a loopback WebDAV collection. It verifies real publication, restarts, conflict resolution, historical restoration and operation replay. Run from the repository root with Python 3.11 or later. The legacy CLI migration case also requires the CLI binary.
+The [daemon exchange test](../../scripts/host-context/webdav_v2_daemon.py) uses independent vaults and a loopback server for sync, restore, rotation and recovery.
 
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib webdav_v2
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test 'webdav_v2_*'
 cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon --bin agent2ssh
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --test daemon_webdav_v2_e2e
-python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_daemon.py --helpers src-tauri/target/debug
 ```
-
-The [V1 baseline](../../scripts/host-context/webdav_v2_baseline.py) uses synthetic accounts, independent stores and a loopback server. A pass means that it reproduced the three legacy cross-vault refusals, the successful same-vault control and two configuration conflicts, and verified that no rejected operation published a write. Record the V2 expectations in a separate suite.

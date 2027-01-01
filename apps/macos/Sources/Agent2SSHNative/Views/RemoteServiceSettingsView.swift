@@ -43,7 +43,7 @@ enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
         case .team, .sshSync, .credentials, .doctor: return workspace.supportsExtendedSettings
         case .templates: return workspace.supportsExtendedSettings && workspace.configSync.supportsTemplates
         case .snapshots: return workspace.configSync.supportsSnapshots
-        case .webdav: return workspace.webdav.supportsWebDAV || workspace.webdav.dataset.supported
+        case .webdav: return workspace.webdav.dataset.supported
         default: return true
         }
     }
@@ -111,7 +111,7 @@ struct RemoteServiceSettingsView: View {
         case .sshSync, .doctor: RemoteSyncToolsView(workspace: workspace, doctor: section == .doctor)
         case .credentials: RemoteCredentialView(workspace: workspace)
         case .snapshots: ConfigSnapshotSettingsView(workspace: workspace)
-        case .webdav: WebDAVSyncView(workspace: workspace, confirmationMessage: workspace.settingsConfirmation)
+        case .webdav: WebDAVSyncView(workspace: workspace)
         case .recordings: RecordingSettingsView(workspace: workspace)
         case .webhook: NotificationWebhookSettingsView(workspace: workspace)
         case .redaction: SecuritySettingsView(workspace: workspace)

@@ -24,6 +24,7 @@ pub(super) enum WriteCondition {
     Absent,
     Matches(StrongEtag),
     FreshBackup,
+    Locked(String),
 }
 
 impl HttpTransport {
@@ -121,12 +122,60 @@ impl HttpTransport {
             WriteCondition::Absent => request.header(IF_NONE_MATCH, "*"),
             WriteCondition::Matches(tag) => request.header(IF_MATCH, tag.as_str()),
             WriteCondition::FreshBackup => request,
+            WriteCondition::Locked(token) => request.header("If", format!("({token})")),
         };
         request
             .send()
             .await
             .map(|response| response.status())
             .map_err(|_| ContractError::OutcomeUnknown)
+    }
+
+    pub async fn lock(&self, url: &Url) -> Result<(String, bool), ContractError> {
+        let response = self.request(Method::from_bytes(b"LOCK").unwrap(), url)
+            .header("Depth", "0")
+            .header("Timeout", "Second-120")
+            .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+            .body(r#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>Agent2SSH</D:owner></D:lockinfo>"#)
+            .send().await.map_err(|_| ContractError::Unreachable)?;
+        let created = match response.status() {
+            StatusCode::CREATED => true,
+            StatusCode::OK => false,
+            StatusCode::LOCKED | StatusCode::PRECONDITION_FAILED => {
+                return Err(ContractError::RemoteChanged)
+            }
+            _ => return Err(ContractError::ConditionalWriteUnsupported),
+        };
+        let token = response
+            .headers()
+            .get("lock-token")
+            .and_then(|t| t.to_str().ok())
+            .filter(|s| {
+                s.starts_with('<')
+                    && s.ends_with('>')
+                    && s.len() > 2
+                    && !s[1..s.len() - 1].contains(['<', '>', '(', ')', ' '])
+            })
+            .ok_or(ContractError::ConditionalWriteUnsupported)?;
+        Ok((token.to_owned(), created))
+    }
+
+    pub async fn unlock(&self, url: &Url, token: &str) -> bool {
+        self.request(Method::from_bytes(b"UNLOCK").unwrap(), url)
+            .header("Lock-Token", token)
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    }
+
+    pub async fn remove_placeholder(&self, url: &Url, token: &str) {
+        if matches!(self.get(url).await, Ok(Some(obj)) if obj.bytes.is_empty()) {
+            let _ = self
+                .request(Method::DELETE, url)
+                .header("If", format!("({token})"))
+                .send()
+                .await;
+        }
     }
 
     pub async fn mkcol(&self, url: &Url) -> Result<(), ContractError> {

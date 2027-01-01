@@ -11,7 +11,6 @@ pub(crate) mod coordinator;
 pub(crate) mod definition_removals;
 pub mod downloads;
 pub(crate) mod local;
-pub(crate) mod migration;
 pub(crate) mod operations;
 mod projection;
 pub(crate) mod removals;

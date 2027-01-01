@@ -85,13 +85,13 @@ fn config(url: &str, library: &str) -> Value {
 }
 
 #[test]
-fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
+fn direct_routes_bind_the_instance_reject_v1_and_redact_errors() {
     let daemon = start();
     let health = health(&daemon);
     let instance = health["instance_id"].as_str().unwrap();
     let capabilities = health["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("webdav.dataset.v2")));
-    assert!(capabilities.contains(&json!("webdav.host_context.v1")));
+    assert!(!capabilities.contains(&json!("webdav.host_context.v1")));
     let admin =
         |method, path, body| call(&daemon, method, path, &daemon.token, Some(instance), body);
     assert_eq!(
@@ -143,18 +143,25 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
         expect(admin(Method::GET, "/webdav/v2/status", None), 200, None)["state"],
         "unconfigured"
     );
-    let old = expect(
-        call(
+    for (method, route) in [
+        (Method::GET, "status"),
+        (Method::GET, "config"),
+        (Method::PUT, "config"),
+        (Method::POST, "test"),
+        (Method::POST, "push"),
+        (Method::POST, "pull"),
+        (Method::POST, "restore"),
+    ] {
+        let response = call(
             &daemon,
-            Method::GET,
-            "/webdav/config",
+            method,
+            &format!("/webdav/{route}"),
             &daemon.token,
+            Some(instance),
             None,
-            None,
-        ),
-        200,
-        None,
-    );
+        );
+        assert_eq!(response.status(), 404, "{route}");
+    }
     let dav = TcpListener::bind("127.0.0.1:0").unwrap();
     dav.set_nonblocking(true).unwrap();
     let url = format!("http://{}/", dav.local_addr().unwrap());
@@ -182,19 +189,6 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
         expect(admin(Method::GET, "/webdav/v2/config", None), 200, None),
         saved
     );
-    let current_old = expect(
-        call(
-            &daemon,
-            Method::GET,
-            "/webdav/config",
-            &daemon.token,
-            None,
-            None,
-        ),
-        200,
-        None,
-    );
-    assert_eq!(current_old, old);
     let target = &saved["expected_target"];
     expect(
         admin(
@@ -247,37 +241,6 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
         Some("plan_stale"),
     );
 
-    // A V1 client can still update its own settings. An overlapping target
-    // is refused before the desktop upload opens a WebDAV connection.
-    let legacy = expect(
-        call(
-            &daemon,
-            Method::PUT,
-            "/webdav/config",
-            &daemon.token,
-            None,
-            Some(json!({
-                "enabled": true, "url": url, "remote_path": target["remote_path"],
-                "sync_password": "wdv14-legacy-password",
-            })),
-        ),
-        200,
-        None,
-    );
-    assert_eq!(legacy["enabled"], true);
-    let error = expect(
-        call(
-            &daemon,
-            Method::POST,
-            "/webdav/push",
-            &daemon.token,
-            None,
-            None,
-        ),
-        502,
-        Some("webdav_remote_error"),
-    );
-    assert!(error["error"].as_str().unwrap().contains("overlaps"));
     assert_eq!(
         dav.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

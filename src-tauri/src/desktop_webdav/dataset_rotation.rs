@@ -822,17 +822,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_uploads_and_v2_bindings_reject_overlapping_paths() {
+    async fn v2_rejects_overlapping_old_backup_paths() {
         let setup = Setup::new(fixture::Behavior::default()).await;
         let target = setup.server.target();
-        let mut legacy = WebDavSyncConfig {
-            url: target.url.clone(),
-            enabled: true,
-            ..WebDavSyncConfig::default()
-        };
-        ensure_legacy_upload_isolated(&legacy).unwrap();
-        legacy.remote_path = "%64ataset-v2/test/backups/synthetic.a2ssh-v2".to_owned();
-        assert!(ensure_legacy_upload_isolated(&legacy).is_err());
+        let legacy = serde_json::json!({
+            "url":target.url,"remotePath":"%64ataset-v2/test/backups/synthetic.a2ssh-v2"
+        });
         write_private_bytes(
             &setup.root.join(DESKTOP_SYNC_CONFIG_FILE),
             &serde_json::to_vec(&legacy).unwrap(),

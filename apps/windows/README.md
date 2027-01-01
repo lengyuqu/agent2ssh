@@ -156,11 +156,10 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 
 ## P3 第二批：配置快照、WebDAV、容器、复制脱敏、MCP 注册与 Playbook 预演绑定
 
-「设置 → 同步与配置」包含 WebDAV 备份。容器位于「活动」。所有新能力先核对 daemon `/health.capabilities`（`config.snapshots`、`config.templates`、`webdav.sync`、`containers.discover`、`redact.clipboard`、`playbooks.dry_run_expected`/`playbooks.run_expected`、`integrations.mcp`、`webhook.test`/`webhook.status`），缺失时隐藏或禁用并在页内明确说明。
+「设置 → 同步与配置」包含 WebDAV 备份。容器位于「活动」。所有新能力先核对 daemon `/health.capabilities`（`config.snapshots`、`config.templates`、`webdav.dataset.v2`、`containers.discover`、`redact.clipboard`、`playbooks.dry_run_expected`/`playbooks.run_expected`、`integrations.mcp`、`webhook.test`/`webhook.status`），缺失时隐藏或禁用并在页内明确说明。
 
 - **PW18 配置快照与策略模板（PA11/PA12）**：设置 → 同步与配置可创建带标签快照、恢复（先自动生成 `pre-restore` 回退快照，可「撤销上次操作」并链式回退）、删除（只删快照目录，不改当前配置也不生成回退快照）与查看文件范围/时间；策略模板只覆盖 `policy.toml` 与 `execution_limits.toml`，覆盖前自动生成 `pre-template` 快照并确认。策略与执行限额由 daemon 使用时重新读取，无需重启（实测同 PID 下 production 限流 8 次/分 → 第 9 次 429，切 development 后下一请求 200）。恢复/模板/WebDAV 恢复后回读设置页与主机列表。
-- **PW19 WebDAV 备份（PA10）** 支持保存配置、测试连接、上传、下载并校验、恢复指定下载和恢复云端最新备份。两个口令留空保留，显式清除或替换，凭据库锁定时提示解锁。下载不改本机配置。恢复前自动创建回退快照并展示 `backup_id`。指定的 `download_id` 无效时停止，不会回退到云端最新版本。
-  上传与两种恢复要求 daemon 声明 `webdav.expected_target`。确认框与请求使用同一份已保存的 URL、用户名、远端路径和启用状态。确认期间目标被更改时，daemon 返回 412，未执行上传或恢复。请刷新配置并重新确认。仅支持 `webdav.sync` 的旧版本仍可保存、测试和下载。用 `scripts/probe-webdav-target.ps1 -Package $package` 在回环夹具上验证三条路径的取消、目标变化和成功场景。
+- 在「同步与配置 → WebDAV」保存独立的 V2 同步头路径、账号和同步口令，预览首次接入后开启本机自动同步。自动同步遇到删除会暂停。选择「读取本机历史」可预览合并或替换，默认保留 20 份。旧备份文件原样保留。
 - **PW21 容器（PA05）**：活动 → 容器 读取 `/containers/runtimes` 与 `/containers?includeStopped=&runtime=`，区分未安装、服务未运行、无容器、探测失败与筛选无匹配；支持搜索、运行时筛选、包含已停止与刷新。仅在探测到「已安装且服务未运行」且用户确认时调用 `POST /containers/start-service`；用 `exec_binary` + 逐参数 `exec_args` 生成 PowerShell 单引号命令（空参数保留为 `''`），仅复制不执行。
 - **PW22 / F23 终端复制脱敏（PA14）**：终端所有复制入口（Ctrl+Shift+C、工具栏、标题菜单）改为异步调用 `POST /redact/clipboard`，仅把成功返回的 `redacted` 写入剪贴板。失败（规则损坏 500、超限 413、断线、旧 daemon 缺能力）时保持原剪贴板并明确提示，绝不静默复制原文；较早请求的回包或切换窗格后的回包不会覆盖新剪贴板。终端显示、PTY 字节与输入法不变。审计脱敏 `/redact/rules` 与复制脱敏规则相互独立，界面已注明。
 - **PW12 Agent 集成**：`recommended_command` 按可选字段兼容读取并显示为 MCP 服务程序路径；「复制注册命令」使用随包 `tools\agent2ssh.exe` 与 PowerShell 引用生成 `& '...agent2ssh.exe' integrate add '<client_id>'`（不含密钥、不自动执行）。移除确认按是否存在首次写入前备份分别说明：有备份时明确警告会恢复备份原始字节，安装后新增的其他服务/设置将被覆盖丢失，不再承诺「其他配置保持不变」；无备份时说明只移除 agent2ssh 条目。
@@ -225,17 +224,15 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 
 在「设置 → 同步与配置 → WebDAV」打开「WebDAV V2 同步与备份」。V2 本机目标使用独立路径。首次接入先预览两端差异，默认包含凭据；行为设置可单独选中。需要补录时，在所选服务的连接或密钥管理保存后重新预览。可暂缓冲突并应用其余变更。预览失效后需重新核对差异和选项。
 
-从备份历史选择副本，或输入已知备份 ID 后下载，按该次下载 ID 预览合并或覆盖选定范围。旧版桌面下载 ID 和已保存的旧 CLI WebDAV URL 可作为导入来源。撤销使用原来已应用到本机的操作 ID。出现断线或结果未知时，打开「操作回查与撤销」，在原目标按操作 ID 查询；撤销可按原 ID 回查。
+从备份历史选择副本，或输入已知备份 ID 后下载，按该次下载 ID 预览合并或覆盖选定范围。撤销使用原来已应用到本机的操作 ID。出现断线或结果未知时，打开「操作回查与撤销」，在原目标按操作 ID 查询；撤销可按原 ID 回查。
 
-完成指定目标与范围的同步预览并应用后，可以启用本机自动同步。启动、本机变更防抖和十分钟轮询复用同一个自动备份开关，启用 V2 前请先关闭旧版自动备份。目标变化后重新确认。登记服务入口位于该服务的管理窗口，要求有完整管理权限并通过 HTTPS 或回环连接。登记服务的目标和口令在该服务本机保存。其他设备完成口令轮换后，可保存新口令重新接入。主动轮换使用 V2 的专用轮换入口。旧版操作仍可在 WebDAV 设置中明确选择。
+完成指定目标与范围的同步预览并应用后，可以启用本机自动同步。启动、本机变更防抖和十分钟轮询复用同一个自动备份开关。目标变化后重新确认。登记服务入口位于该服务的管理窗口，要求有完整管理权限并通过 HTTPS 或回环连接。登记服务的目标和口令在该服务本机保存。其他设备完成口令轮换后，可保存新口令重新接入。主动轮换使用 V2 的专用轮换入口。旧版操作仍可在 WebDAV 设置中明确选择。
 
 Windows 实机验收先执行 `apps/windows/scripts/prepare-ghostty.ps1`，再运行以下命令。`$pkg` 是本次构建的独立包目录，`$daemon` 和 `$cli` 是该包内对应可执行文件的绝对路径。
 
 ```powershell
 dotnet run --project apps/windows/Tests/VtTests.csproj
 dotnet run --project apps/windows/Tests/VtTests.csproj -- --webdav-v2-live $daemon $cli (Get-Command python.exe).Source apps/windows/scripts/fixture-webdav.py
-pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg
-pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -SyncCheck
 pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -MemoryCheck
 pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -V2Check
 ```
@@ -245,8 +242,6 @@ pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -V2Chec
 - 在主菜单或 `Ctrl+Shift+P` 命令面板打开「登记服务连接」。选择服务后，按主机别名或保持状态排序，搜索并刷新连接状态。自动复用和手动保持分开显示。两端支持连接管理且授权足够时，可确认保持、断开或重连。断开和重连可能中断正在使用的通道。
 - 如果回执丢失，窗口只会重新读取原服务的连接状态。请核对服务、主机和实际状态，再选择「确认已核对」。状态未知时不要重复提交。待确认或正在提交的操作会阻止直接退出。
 - 「登记服务密钥」展示所选服务的受管密钥元数据和引用主机。展开引用，点击主机名可在「登记服务连接」中定位，不会建立 SSH 或打开终端。即使本机有同名主机，定位仍在原服务内。旧服务未报告引用列表时，仅列出可确认的相同绝对路径，不根据本机目录推断对端路径。
-- 本机「WebDAV 立即同步」会先核对服务器、账号和路径，再合并同一连接的档案与记忆。两端一致时不上传，仅云端记忆有更新时接收到本机，存在可合并的本地修改时才发布新备份。需本机服务支持 `webdav.host_context.v1`，旧服务请在设置里选择手动备份。普通配置仍需明确恢复。
-- 在「设置 → 同步与配置 → WebDAV 备份」查看最近操作、方向和时间。发生冲突请先「下载并查看差异」，摘要只列出下载时存在差异的配置文件名、档案和记忆条数。确认「保留本机」会覆盖云端，确认「恢复下载版」使用该次下载的备份并先创建回退快照。回复丢失后只读核对原目标，看到新的上传或同步记录也不能单独证明本次请求已成功。
 - 同步后打开的记忆列表会刷新，未保存的 Markdown 草稿仍保留。列表或历史版本的分页游标过期时，自动从第一页重读一次，保留筛选条件。
 
 ## 从检测结果、资源和拓扑定位主机

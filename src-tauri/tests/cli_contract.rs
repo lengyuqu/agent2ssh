@@ -139,12 +139,14 @@ async fn b39_risk_help_exits_zero() {
 }
 
 #[tokio::test]
-async fn b39_webdav_help_lists_push_pull_status() {
+async fn webdav_exposes_only_dataset_sync_and_offline_decryption() {
     let (stdout, _stderr, code) = run_cli(&["webdav", "--help"]).await;
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("push"), "webdav help must mention push");
-    assert!(stdout.contains("pull"), "webdav help must mention pull");
-    assert!(stdout.contains("status"), "webdav help must mention status");
+    assert!(stdout.contains("v2") && stdout.contains("decrypt"));
+    for retired in ["push", "pull", "status", "legacy"] {
+        let (_, _, code) = run_cli(&["webdav", retired, "--help"]).await;
+        assert_eq!(code, Some(2), "{retired}");
+    }
 }
 
 #[tokio::test]

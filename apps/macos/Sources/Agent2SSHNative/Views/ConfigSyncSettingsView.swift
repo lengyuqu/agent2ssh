@@ -72,9 +72,6 @@ struct ConfigSyncSettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.background)
-        .onChange(of: workspace.webdav.pendingConfirmation?.id, initial: true) { _, confirmation in
-            if confirmation != nil, workspace.isPresentedService { section = .webdav }
-        }
         .onChange(of: workspace.webdav.dataset.palettePreviewID, initial: true) { _, request in
             if request != nil, workspace.isPresentedService { section = .webdav }
         }

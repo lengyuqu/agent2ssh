@@ -5,7 +5,6 @@ try
     if (args is ["--webdav-contract"])
     {
         AutoBackupTests.Verify();
-        WebDavQuickSyncTests.Verify();
         WebDavDatasetTests.Verify();
         return 0;
     }
@@ -97,7 +96,6 @@ try
     Console.WriteLine("PASS B16 registered tool catalog, management and settings");
     Console.WriteLine("PASS B15 SSH tab order, registered directory and activity models");
     RegisteredKeyTests.Verify();
-    WebDavQuickSyncTests.Verify();
     Console.WriteLine("PASS B14 registered connection, key reference and WebDAV quick sync models");
     Console.WriteLine("PASS B13 key and proxy reference bindings");
     Console.WriteLine("PASS B13 topology and Ping navigation bindings");

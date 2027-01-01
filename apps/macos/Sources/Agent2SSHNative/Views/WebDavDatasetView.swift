@@ -7,9 +7,6 @@ struct WebDavDatasetView: View {
     @State private var historyLimit = 20
     @State private var backupID = ""
     @State private var receiptID = ""
-    @State private var legacyDownloadID = ""
-    @State private var legacyCliURL = ""
-    @State private var showLegacy = false
     @State private var showsReplacement = false
     @State private var replacementScope: Set<WebDavDatasetKind> = []
 
@@ -148,11 +145,6 @@ struct WebDavDatasetView: View {
     private var syncControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            if store.legacyAutoActive {
-                Label(L("请先在「旧版备份（V1）」关闭本机自动备份，然后预览 V2 同步。"),
-                      systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.orange)
-            }
             if store.needsTargetReview {
                 Label(L("目标已变化，需要重新确认首次接入。"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
@@ -238,7 +230,7 @@ struct WebDavDatasetView: View {
                         Button(L("预览替换恢复…")) { Task { await store.previewLocal(entry, replace: true) } }
                             .accessibilityIdentifier("webdav-v2-local-replace")
                     }
-                    .disabled(store.legacyAutoActive || !store.selectedScope.contains(where: entry.scope.contains))
+                    .disabled(!store.selectedScope.contains(where: entry.scope.contains))
                 }
             }
         }
@@ -288,28 +280,6 @@ struct WebDavDatasetView: View {
                 }
                 .disabled(!store.canAct || Self.uuid(backupID) == nil)
                 .accessibilityIdentifier("webdav-v2-download-id")
-            }
-            DisclosureGroup(L("从 V1 备份导入"), isExpanded: $showLegacy) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(L("先在「旧版备份（V1）」下载并验证桌面备份，或填写该服务保存的旧版 CLI WebDAV URL。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        TextField(L("旧版桌面备份下载 ID"), text: $legacyDownloadID)
-                            .accessibilityIdentifier("webdav-v2-legacy-download-id")
-                        Button(L("读取旧版桌面备份")) {
-                            Task { await store.getBackup(legacyDownloadId: legacyDownloadID) }
-                        }
-                        .disabled(!store.canAct || legacyDownloadID.isEmpty)
-                    }
-                    HStack {
-                        TextField(L("旧版 CLI WebDAV URL"), text: $legacyCliURL)
-                        Button(L("读取旧版 CLI 备份")) {
-                            Task { await store.getBackup(legacyCliUrl: legacyCliURL) }
-                        }
-                        .disabled(!store.canAct || legacyCliURL.isEmpty)
-                    }
-                }
-                .padding(.top, 4)
             }
             if let download = store.download {
                 Text(L("已校验下载 \(download.downloadId.uuidString) · \(download.objects) 个对象 · \(download.needsCredentials) 项凭据待补录"))

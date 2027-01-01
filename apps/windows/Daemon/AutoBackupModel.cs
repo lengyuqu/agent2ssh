@@ -55,15 +55,12 @@ internal sealed record AutoBackupPreference(string? Target, bool Enabled, AutoBa
     Guid? Dataset = null, string[]? Scope = null, string? DatasetService = null)
 {
     internal static AutoBackupPreference Off { get; } = new(null, false, AutoBackupPause.None);
-    internal bool Scheduled => Enabled && Pause == AutoBackupPause.None;
+    internal bool Scheduled => Dataset.HasValue && Enabled && Pause == AutoBackupPause.None;
 }
 
 internal sealed class AutoBackupProfile(string directory)
 {
     private string PreferencePath => Path.Combine(directory, "windows-webdav-auto-backup.v1.json");
-
-    internal static string Fingerprint(WebDavTarget target) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(target)));
 
     internal AutoBackupPreference Read()
     {
@@ -77,7 +74,7 @@ internal sealed class AutoBackupProfile(string directory)
                     !DatasetModel.ValidScope(preference.Scope) || !ValidDigest(preference.DatasetService))) ||
                 (preference.Pause == AutoBackupPause.OutcomeUnknown && !ValidDigest(preference.PendingTarget)))
                 throw new InvalidDataException("自动备份偏好无效。");
-            return preference;
+            return preference.Dataset.HasValue ? preference : AutoBackupPreference.Off;
         }
         catch (FileNotFoundException) { return AutoBackupPreference.Off; }
         catch (JsonException ex) { throw new InvalidDataException("自动备份偏好无效。", ex); }
@@ -109,49 +106,4 @@ internal sealed class AutoBackupProfile(string directory)
 
         public void Dispose() => ownership.Dispose();
     }
-}
-
-internal sealed class AutoBackupWrite : IDisposable
-{
-    private readonly AutoBackupProfile.Lease lease;
-    private readonly AutoBackupPreference previous;
-    private readonly AutoBackupPreference pending;
-    private bool completed;
-
-    internal AutoBackupWrite(AutoBackupProfile.Lease lease, DesktopWebDavConfigView view)
-    {
-        this.lease = lease;
-        previous = lease.Read();
-        if (previous.Pause == AutoBackupPause.OutcomeUnknown)
-            throw new InvalidOperationException("请先回查上次 WebDAV 写入结果。");
-        pending = previous with
-        {
-            Pause = AutoBackupPause.OutcomeUnknown,
-            PendingTarget = AutoBackupProfile.Fingerprint(view.Target),
-            PreviousStatusAt = view.Status.LastSyncAt
-        };
-        lease.Save(pending);
-    }
-
-    internal AutoBackupPreference Resolve(bool definitive, bool targetChanged = false)
-    {
-        var next = !definitive ? pending : targetChanged && previous.Scheduled
-            ? previous with { Pause = AutoBackupPause.TargetChanged }
-            : previous;
-        if (definitive) lease.Save(next);
-        completed = true;
-        return next;
-    }
-
-    // A lost response or interruption keeps the marker on disk even if the owning window exits.
-    public void Dispose() => lease.Dispose();
-
-    internal bool Completed => completed;
-
-    internal static bool Refused(Exception? error) => error is DaemonApiException { Code: "webdav_check_failed" } || error is HttpRequestException
-    {
-        StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or
-            HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or
-            HttpStatusCode.RequestEntityTooLarge or HttpStatusCode.TooManyRequests
-    };
 }

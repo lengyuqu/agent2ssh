@@ -15,7 +15,6 @@ vi.mock("./api", () => ({
     fetchApprovals: async () => [],
     connectionStatus: async () => [],
     listAudit: async () => [],
-    getWebDavSyncConfig: async () => ({ enabled: false }),
     getGateStatus: async () => ({ mode: "active" }),
     getDaemonHealth: async () => ({ ok: true }),
     secretsStatus: async () => ({ initialized: true, unlocked: false }),

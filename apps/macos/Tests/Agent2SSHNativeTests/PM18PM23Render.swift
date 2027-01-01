@@ -199,22 +199,9 @@ struct PM18PM23Render {
         let manifest = try manifest()
         let ws = try await readyWorkspace("primary", manifest: manifest)
         defer { ws.stop() }
-        let store = ws.webdav
-        await store.loadConfig(force: true)
-        store.setEnabled(true)
-        store.setURL(manifest.dav.url)
-        store.setUsername(manifest.dav.user)
-        store.setRemotePath("backup/render.a2s")
-        store.setPassword(manifest.dav.pass)
-        store.setSyncPassword("sync-secret")
-        _ = await store.save()
-        await store.testConnection()
-        _ = await store.pushForRender()
+        await ws.webdav.loadIfNeeded()
         try snapshot(ConfigSyncSettingsView(workspace: ws, initialSection: .webdav),
                      size: NSSize(width: 700, height: 640), name: "pm19-webdav-configured.png")
-        store.setPassword("wrong-password")
-        _ = await store.save()
-        await store.testConnection()
         try snapshot(ConfigSyncSettingsView(workspace: ws, initialSection: .webdav),
                      size: NSSize(width: 700, height: 640), name: "pm19-webdav-error.png")
         try snapshot(ConfigSyncSettingsView(workspace: ws, initialSection: .webdav),
@@ -417,14 +404,5 @@ struct PM18PM23Render {
                      size: NSSize(width: 700, height: 640), name: "pm23-old-daemon-snapshots.png")
         try snapshot(DiagnosticsSettingsView(workspace: stripped),
                      size: NSSize(width: 700, height: 680), name: "pm23-old-daemon-diagnostics.png")
-    }
-}
-
-private extension WebDavStore {
-    /// Render-only helper: perform a confirmed push so the status card shows
-    /// the real upload result.
-    func pushForRender() async -> Bool {
-        beginPush()
-        return await confirmPending()
     }
 }

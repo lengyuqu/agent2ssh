@@ -829,3 +829,58 @@ async fn size_bounds_stop_over_limit_network_reads_and_local_sends() {
         assert_eq!(server.head_puts(), 0);
     }
 }
+
+#[tokio::test]
+async fn exclusive_dav_lock_requires_exclusion_and_rejection_of_expired_tokens() {
+    for ignore_expired_lock in [false, true] {
+        let server = Dav::start(Behavior {
+            ignore_create_condition: true,
+            ignore_replace_condition: true,
+            dav_locks: true,
+            ignore_expired_lock,
+            ..Behavior::default()
+        })
+        .await;
+        let remote = bind(&server);
+        let first = identity(DatasetId::new());
+        let publish = remote
+            .publish(prepare_head(&remote, RemoteHead::NewTarget, first), &verify)
+            .await;
+        if ignore_expired_lock {
+            assert_eq!(publish, Err(ContractError::ConditionalWriteUnsupported));
+            assert_eq!(server.head_puts(), 0);
+            continue;
+        }
+        assert_eq!(publish.unwrap(), verified_head(first));
+        let prior = remote
+            .read_head(Some(first.dataset_id), &verify)
+            .await
+            .unwrap()
+            .unwrap()
+            .head();
+        let next = identity(first.dataset_id);
+        let stale = prepare_head(&remote, prior.clone(), identity(first.dataset_id));
+        assert_eq!(
+            remote
+                .publish(prepare_head(&remote, prior, next), &verify)
+                .await
+                .unwrap(),
+            verified_head(next)
+        );
+        assert_eq!(
+            remote.publish(stale, &verify).await,
+            Err(ContractError::RemoteChanged)
+        );
+        assert_eq!(server.head_puts(), 2);
+        let calls = server.drain_calls();
+        for method in ["LOCK", "UNLOCK"] {
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| c.method == method && c.path.ends_with(HEAD_FILENAME))
+                    .count(),
+                2
+            );
+        }
+    }
+}

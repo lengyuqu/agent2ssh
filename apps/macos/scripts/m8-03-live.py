@@ -18,7 +18,6 @@ from smoke import DEFAULT_APP, reserve_port
 PROJECT = Path(__file__).resolve().parents[1]
 REMOTE = runpy.run_path(str(Path(__file__).with_name("m6-remote-operations.py")))
 FIXTURE = REMOTE["FIXTURE"]
-DAV = runpy.run_path(str(Path(__file__).with_name("pm18-pm23-fixture.py")))["DavServer"]
 PAYLOAD = b"M8-03 native forwards\x00\xff\n"
 
 
@@ -40,23 +39,12 @@ class PayloadHandler(BaseHTTPRequestHandler):
 
 
 def seed_backup(endpoint, root, stack):
-    fixture = DAV()
-    stack.callback(fixture.close)
-    master = secrets.token_urlsafe(20)
-    password = secrets.token_urlsafe(20)
-    request = REMOTE["request"]
-    request(endpoint, "/secrets/unlock", {"intent": "initialize", "password": master})
-    request(endpoint, "/webdav/config", {
-        "enabled": True, "url": fixture.base_url, "username": "user", "password": "pass",
-        "sync_password": password, "remote_path": "offline.a2s",
-    }, method="PUT")
-    result = request(endpoint, "/webdav/push", {})
-    assert result["last_success"]
+    # Fixed synthetic file for the offline reader. No sync service is involved.
+    import base64
+    REMOTE["request"](endpoint, "/secrets/unlock", {"intent":"initialize","password":secrets.token_urlsafe(20)})
     source = root / "already-downloaded.a2s"
-    payload = fixture.object("/offline.a2s")
-    assert payload and b"127.0.0.1" not in payload
-    source.write_bytes(payload)
-    return source, password
+    source.write_bytes(base64.b64decode("QUdFTlQyU1NIX0VOQ1JZUFRFRF9CQUNLVVBfVjHva4XC4IAwmynaUlzcnxhLczgOaqST99hNom2Ndg2e1OYIuJkVO7GiyzP91dldLtXNFJHmwEaNbcKZuNq5xFt9dyVTtMQm5HcbxspE2uI2cnChTjQljsZ547IjYEz6PNMB0V4LB1OQUg=="))
+    return source, "offline-test-only"
 
 
 def seed_legacy_credential(helpers, root, environment):

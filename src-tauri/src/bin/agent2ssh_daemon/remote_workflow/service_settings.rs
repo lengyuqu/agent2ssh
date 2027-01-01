@@ -8,11 +8,6 @@ pub(crate) const EXTENDED: &str = "remote.workflow.extended_settings";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Operation {
-    WebDavConfig,
-    WebDavTest,
-    WebDavPush,
-    WebDavPull,
-    WebDavRestore,
     DatasetConfig,
     DatasetRotate,
     DatasetPlan,
@@ -58,13 +53,6 @@ impl Operation {
                 segments.next(),
                 segments.next(),
             ) {
-                (&Method::GET | &Method::PUT, "webdav", Some("config"), None, None, None) => {
-                    Self::WebDavConfig
-                }
-                (&Method::POST, "webdav", Some("test"), None, None, None) => Self::WebDavTest,
-                (&Method::POST, "webdav", Some("push"), None, None, None) => Self::WebDavPush,
-                (&Method::POST, "webdav", Some("pull"), None, None, None) => Self::WebDavPull,
-                (&Method::POST, "webdav", Some("restore"), None, None, None) => Self::WebDavRestore,
                 (&Method::GET | &Method::PUT, "webdav", Some("v2"), Some("config"), None, None) => {
                     Self::DatasetConfig
                 }
@@ -218,8 +206,6 @@ impl Operation {
 
     fn timeout(self) -> Duration {
         Duration::from_secs(match self {
-            Self::WebDavRestore => 120,
-            Self::WebDavPush | Self::WebDavPull => 90,
             Self::DatasetApply
             | Self::DatasetBackups
             | Self::DatasetUndo
@@ -238,7 +224,7 @@ fn recording_id(id: &str) -> bool {
 fn validate_request(
     operation: Operation,
     query: Option<&str>,
-    body: &Value,
+    _body: &Value,
 ) -> Result<(), Failure> {
     match (operation, query) {
         (Operation::RecordingDelete, Some("confirm=delete")) => {}
@@ -250,22 +236,6 @@ fn validate_request(
         }
         (_, Some(_)) => return Err(err(StatusCode::BAD_REQUEST, "Unexpected settings query")),
         _ => {}
-    }
-    // The compatibility form of the local routes accepts an empty request.
-    // Remote backup jobs must be tied to what the operator confirmed.
-    if matches!(
-        operation,
-        Operation::WebDavTest
-            | Operation::WebDavPush
-            | Operation::WebDavPull
-            | Operation::WebDavRestore
-    ) && !body.get("expected_target").is_some_and(Value::is_object)
-    {
-        return Err(coded(
-            StatusCode::PRECONDITION_FAILED,
-            "remote_webdav_target_required",
-            "Confirm the selected service's saved WebDAV target first.",
-        ));
     }
     Ok(())
 }

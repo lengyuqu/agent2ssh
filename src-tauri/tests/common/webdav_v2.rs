@@ -38,6 +38,8 @@ pub enum PutFault {
 #[derive(Default)]
 pub struct Behavior {
     pub tags: Tags,
+    pub dav_locks: bool,
+    pub ignore_expired_lock: bool,
     pub ignore_create_condition: bool,
     pub ignore_replace_condition: bool,
     pub reject_conditions: bool,
@@ -67,6 +69,7 @@ struct Object {
 #[derive(Default)]
 struct State {
     calls: Vec<Call>,
+    locks: HashMap<String, String>,
     objects: HashMap<String, Object>,
     collections: HashSet<String>,
     revision: usize,
@@ -286,6 +289,29 @@ fn respond(state: &mut State, request: Request) -> Response {
         return Response::status(401);
     }
     match method.as_str() {
+        "LOCK" if state.behavior.dav_locks => {
+            if state.locks.contains_key(&path) {
+                return Response::status(423);
+            }
+            let created = !state.objects.contains_key(&path);
+            if created {
+                state.write(path.clone(), vec![]);
+            }
+            let token = format!("<urn:uuid:{}>", uuid::Uuid::new_v4());
+            state.locks.insert(path, token.clone());
+            Response {
+                status: if created { 201 } else { 200 },
+                headers: format!("Lock-Token: {token}\r\n"),
+                ..Response::default()
+            }
+        }
+        "UNLOCK" if state.behavior.dav_locks => {
+            if state.locks.get(&path) != headers.get("lock-token") {
+                return Response::status(409);
+            }
+            state.locks.remove(&path);
+            Response::status(204)
+        }
         "MKCOL" => {
             if state.collections.insert(path) {
                 Response::status(201)
@@ -315,6 +341,13 @@ fn respond(state: &mut State, request: Request) -> Response {
             }
         }
         "PUT" => {
+            if let Some(token) = state.locks.get(&path) {
+                if headers.get("if") != Some(&format!("({token})")) {
+                    return Response::status(423);
+                }
+            } else if headers.contains_key("if") && !state.behavior.ignore_expired_lock {
+                return Response::status(412);
+            }
             let parent = path.rsplit_once('/').unwrap().0;
             if !state.collections.contains(&format!("{parent}/")) {
                 return Response::status(409);

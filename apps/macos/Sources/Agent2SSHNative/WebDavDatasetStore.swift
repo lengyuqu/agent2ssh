@@ -45,8 +45,6 @@ final class WebDavDatasetStore {
     @ObservationIgnored private var disconnectedDraft: (key: String, draft: WebDavDatasetUpdate)?
     @ObservationIgnored var onLocalChange: (@MainActor () -> Void)?
     @ObservationIgnored var onScheduleChange: (@MainActor () -> Void)?
-    @ObservationIgnored var legacyWriting: (@MainActor () -> Bool)?
-    @ObservationIgnored var legacyAutoEnabled: (@MainActor () -> Bool)?
 
     private var revision: UUID?
     private var serviceKey: String?
@@ -81,7 +79,6 @@ final class WebDavDatasetStore {
     var joined: Bool { enrollment != nil && enrollment?.target == config?.expectedTarget.fingerprint }
     var needsTargetReview: Bool { enrollment != nil && config != nil && !joined }
     var primaryAction: WebDavDatasetAction { joined ? .sync : .join }
-    var legacyAutoActive: Bool { legacyAutoEnabled?() == true }
     var autoEnabled: Bool {
         showsAuto && joined && enrollment?.automatic == true && enrollment?.scope == selectedScope
             && !autoPaused && !automaticNeedsDeletionReview
@@ -94,14 +91,13 @@ final class WebDavDatasetStore {
     var canAct: Bool {
         available && !working && !dirty && !hasModal && pending == nil
             && config?.expectedTarget.enabled == true && config?.syncPasswordConfigured == true
-            && legacyWriting?() != true
     }
-    var canPreviewSync: Bool { canAct && !legacyAutoActive }
+    var canPreviewSync: Bool { canAct }
     var canToggleAuto: Bool {
         showsAuto && !working && !hasModal
             && (automaticRequested || (canPreviewSync && joined && enrollment?.scope == selectedScope))
     }
-    var canLookup: Bool { available && !working && legacyWriting?() != true }
+    var canLookup: Bool { available && !working }
     // An uncertain publish may have been followed by rotation on a peer.
     // Keep the target, HTTP credentials and original operation ID pinned.
     private var pendingAllowsSave: Bool {
@@ -115,7 +111,7 @@ final class WebDavDatasetStore {
     }
 
     var canSave: Bool {
-        isLocal && available && !working && !hasModal && pendingAllowsSave && legacyWriting?() != true
+        isLocal && available && !working && !hasModal && pendingAllowsSave
             && config != nil && dirty && !draft.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.remotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -193,7 +189,7 @@ final class WebDavDatasetStore {
     }
 
     private func begin() -> (any WebDavDatasetService, UUID)? {
-        guard available, let service, !working, legacyWriting?() != true else { return nil }
+        guard available, let service, !working else { return nil }
         working = true
         error = nil
         notice = nil
@@ -395,7 +391,7 @@ final class WebDavDatasetStore {
 
     func applyPreview(_ id: UUID) async {
         guard let preview, preview.id == id, preview.plan.expectedTarget == config?.expectedTarget,
-              !dirty, pending == nil, (!preview.plan.operation.isSync || !legacyAutoActive),
+              !dirty, pending == nil,
               let (service, current) = begin() else { return }
         self.preview = nil
         defer { finish(current) }
@@ -501,7 +497,7 @@ final class WebDavDatasetStore {
     }
 
     func previewLocal(_ entry: WebDavLocalHistory.Entry, replace: Bool) async {
-        guard isLocal, canAct, !legacyAutoActive, let target = config?.expectedTarget,
+        guard isLocal, canAct, let target = config?.expectedTarget,
               let saved = localHistory?.backups.first(where: { $0.id == entry.id }),
               let (service, current) = begin() else { return }
         defer { finish(current) }
@@ -526,15 +522,14 @@ final class WebDavDatasetStore {
         } catch { report(error, current: current) }
     }
 
-    func getBackup(id: UUID? = nil, legacyDownloadId: String? = nil, legacyCliUrl: String? = nil) async {
-        guard canAct, [id != nil, legacyDownloadId != nil, legacyCliUrl != nil].filter({ $0 }).count == 1,
+    func getBackup(id: UUID) async {
+        guard canAct,
               let target = config?.expectedTarget, let (service, current) = begin() else { return }
         defer { finish(current) }
         download = nil
         do {
             try await verify(target, service: service, current: current)
-            let fetched = try await service.datasetDownload(.init(expectedTarget: target, backupId: id,
-                legacyDownloadId: legacyDownloadId, legacyCliUrl: legacyCliUrl))
+            let fetched = try await service.datasetDownload(.init(expectedTarget: target, backupId: id))
             guard current == epoch, available else { return }
             download = fetched
         } catch { report(error, current: current) }
@@ -619,13 +614,13 @@ final class WebDavDatasetStore {
     func setAutomatic(_ enabled: Bool) async {
         guard canToggleAuto, let target = config?.expectedTarget else { return }
         if !enabled { disableAutomatic(); return }
-        guard !legacyAutoActive, !automaticNeedsDeletionReview,
+        guard !automaticNeedsDeletionReview,
               let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
             try await verify(target, service: service, current: current)
             guard var enrollment, enrollment.target == target.fingerprint,
-                  enrollment.scope == selectedScope, !legacyAutoActive else { return }
+                  enrollment.scope == selectedScope else { return }
             enrollment.automatic = true
             autoPaused = false
             saveEnrollment(enrollment)
@@ -633,13 +628,13 @@ final class WebDavDatasetStore {
     }
 
     func runAutomatic() async {
-        guard autoReady, !legacyAutoActive, let target = config?.expectedTarget,
+        guard autoReady, let target = config?.expectedTarget,
               let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
             let plan = try await makePlan(.sync, target: target, scope: selectedScope,
                                           using: service, current: current)
-            guard autoEnabled, !legacyAutoActive else { return }
+            guard autoEnabled else { return }
             if plan.changes.deletions > 0 {
                 receipt = nil
                 automaticNeedsDeletionReview = true

@@ -3,11 +3,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  RefreshCw,
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, reportError } from "./api";
+import { api } from "./api";
 import { isAlreadyDecided } from "./lib/approval-decision";
 import { MODULES, RELATED_MODULES, FULL_HEIGHT_MODULES, SHORTCUT_MODULES, SIDEBAR_GROUPS, type ModuleId } from "./nav";
 import { moduleSubtitle } from "./moduleSubtitle";
@@ -44,7 +43,6 @@ import TerminalPanel from "./components/TerminalPanel";
 import SecretsUnlock from "./components/SecretsUnlock";
 import SettingsMenu from "./components/SettingsMenu";
 import SetupWizard from "./components/SetupWizard";
-import SyncPanel from "./components/SyncPanel";
 import TopBar from "./components/TopBar";
 import { Button } from "./components/ui/button";
 import { ConfirmHost, Dialog } from "./components/ui/dialog";
@@ -58,7 +56,6 @@ import type { ApprovalRequest, AuditEntry, ConnectionStatus, DaemonHealth, Execu
 
 const APPROVAL_POLL_MS = 2000;
 const DAEMON_START_RECHECK_MS = 700;
-const WEBDAV_AUTO_SYNC_MS = 10 * 60 * 1000;
 
 // Explicit refresh (SettingsMenu button) always bumps the "checked at" clock;
 // background polls only bump it — and re-render the tree — when the polled
@@ -214,7 +211,6 @@ export default function App() {
   // daemonHealthCheckedAt (and thus re-render) only on a real change.
   const gateSignatureRef = useRef<string | null>(null);
   const daemonSignatureRef = useRef<string | null>(null);
-  const webDavSyncInFlight = useRef(false);
   // V2-1: previous connection-status snapshot, used to detect connect/disconnect
   // transitions for the connection-status notification. No backend SSE event
   // exists for this today (host_connected/host_disconnected are defined but
@@ -282,40 +278,14 @@ export default function App() {
   // does not need to fire a discarded audit read here.
   const handleExecComplete = useCallback(() => {}, []);
 
-  const runAutoWebDavSync = useCallback(async (reason: string) => {
-    if (webDavSyncInFlight.current) return;
-    webDavSyncInFlight.current = true;
-    try {
-      const config = await api.getWebDavSyncConfig();
-      if (!config.enabled || !config.url.trim() || !config.remotePath.trim()) {
-        return;
-      }
-      const status = await api.pushWebDavSync(true);
-      // The command resolves even when the upload fails, so failure has to be
-      // read off the status — `catch` never fires for a rejected sync.
-      if (status.lastSuccess === false) {
-        reportError(
-          "webdav-auto-sync",
-          "automatic webdav sync failed",
-          new Error(status.lastMessage ?? "unknown"),
-          { reason }
-        );
-      }
-    } catch (err) {
-      reportError("webdav-auto-sync", "automatic webdav sync failed", err, { reason });
-    } finally {
-      webDavSyncInFlight.current = false;
-    }
-  }, []);
 
   const handleHostSaved = useCallback(async (name: string) => {
     await refresh();
-    void runAutoWebDavSync("host_saved");
     setIsHostDrawerOpen(false);
     setEditingHost(null);
     setSelectedHost(name);
     setHighlightedHost(name);
-  }, [refresh, runAutoWebDavSync]);
+  }, [refresh]);
 
   useEffect(() => {
     if (!highlightedHost) return;
@@ -325,16 +295,8 @@ export default function App() {
 
   const handleProxyChanged = useCallback(async () => {
     await refresh();
-    void runAutoWebDavSync("proxy_changed");
-  }, [refresh, runAutoWebDavSync]);
+  }, [refresh]);
 
-  const handleForwardChanged = useCallback(() => {
-    void runAutoWebDavSync("forward_changed");
-  }, [runAutoWebDavSync]);
-
-  const handleKeyChanged = useCallback(() => {
-    void runAutoWebDavSync("key_changed");
-  }, [runAutoWebDavSync]);
 
   function groupIdFromName(name: string): string {
     const base = name
@@ -414,13 +376,6 @@ export default function App() {
       setKeyMissing(!!status.key_missing);
     }).catch((err) => showToast("error", String(err)));
   }, []);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      void runAutoWebDavSync("interval");
-    }, WEBDAV_AUTO_SYNC_MS);
-    return () => window.clearInterval(id);
-  }, [runAutoWebDavSync]);
 
   // Show wizard when no hosts are configured and user hasn't dismissed it
   useEffect(() => {
@@ -749,29 +704,6 @@ export default function App() {
 
   const quickActions = useMemo<PaletteQuickAction[]>(
     () => [
-      {
-        id: "sync",
-        label: t("Sync now"),
-        icon: RefreshCw,
-        run: () => {
-          void api
-            .pushWebDavSync()
-            .then((status) => {
-              if (status.lastSuccess === false) {
-                showToast(
-                  "error",
-                  status.lastMessage ?? t("WebDAV sync upload failed.")
-                );
-                return;
-              }
-              showToast(
-                "success",
-                status.lastMessage ?? t("WebDAV sync upload completed.")
-              );
-            })
-            .catch((err) => showToast("error", String(err)));
-        },
-      },
       {
         id: "unlock-secrets",
         label: secretsLocked ? t("Recover credentials") : t("SSH Keys"),
@@ -1488,7 +1420,6 @@ export default function App() {
           <ForwardPanel
             hosts={hosts}
             initialHost={selectedHost}
-            onChanged={handleForwardChanged}
             onSelectHost={openHostInFleet}
           />
         )}
@@ -1499,10 +1430,8 @@ export default function App() {
 
         {activeModule === "mcp-agents" && <McpAgentsPanel />}
 
-        {activeModule === "sync" && <SyncPanel onRestored={refresh} />}
-
         {activeModule === "keys" && (
-          <KeysPanel hosts={hosts} onChanged={handleKeyChanged} onSelectHost={openHostInFleet} />
+          <KeysPanel hosts={hosts} onSelectHost={openHostInFleet} />
         )}
 
         {activeModule === "audit" && (

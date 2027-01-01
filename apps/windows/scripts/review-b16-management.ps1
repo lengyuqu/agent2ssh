@@ -140,28 +140,12 @@ function Start-Service([string]$side, [int]$endpoint, [string]$user, [string]$ke
     Check (($service.health.config_dir -replace '^[\\]{2}\?[\\]', '') -ieq $service.config) "Daemon $side profile mismatch."
     $service
 }
-function Dav-State { Invoke-RestMethod "$davUrl/__ctl/state" -NoProxy -TimeoutSec 4 }
-function Uploads { @((Dav-State).requests | Where-Object { $_[0] -ceq 'PUT' }) }
-function Target([string]$path) { @{ enabled = $true; url = $davUrl; username = 'davuser'; remote_path = $path } }
-function Set-Target($service, [string]$path, [switch]$Secrets) {
-    $body = Target $path
-    if ($Secrets) { $body.password = 'davpass'; $body.sync_password = $syncPassword }
-    Api $service '/webdav/config' PUT $body
-}
 function Prefix([string]$alias, [string]$revision, $service) {
     "/remote-workflow/$alias/$revision/$($service.health.instance_id)"
 }
 function Relay([string]$operation, [hashtable]$body = @{}) {
     Invoke-RestMethod "http://127.0.0.1:$control/$operation" -Method POST -NoProxy -TimeoutSec 5 -ContentType 'application/json' `
         -Body (ConvertTo-Json (@{ op = $operation } + $body) -Compress -Depth 12)
-}
-function Assert-Encrypted([string]$path) {
-    $file = Join-Path $temp 'verified.backup'
-    Invoke-WebRequest "$davUrl/__ctl/dump?path=$([uri]::EscapeDataString("/$path"))" -NoProxy -TimeoutSec 8 -OutFile $file
-    $blob = [IO.File]::ReadAllBytes($file)
-    $magic = 'AGENT2SSH_ENCRYPTED_BACKUP_V1'
-    Check ($blob.Length -gt $magic.Length -and [Text.Encoding]::ASCII.GetString($blob, 0, $magic.Length) -ceq $magic) 'Backup was not encrypted.'
-    Check (![Text.Encoding]::UTF8.GetString($blob).Contains($hostAlias)) 'Backup exposed the fixture host in plaintext.'
 }
 
 function Property([string]$control, $value) {
@@ -252,10 +236,6 @@ try {
     $null = Launch $python @('-u',(Join-Path $PSScriptRoot 'fixture-proxy.py'),'--listen',"$relayPort",
         '--upstream',$peer.address,'--control',"$control") -pipe
     $null = Await { Invoke-RestMethod "http://127.0.0.1:$control/stats" -NoProxy -TimeoutSec 2 } 'Peer relay did not start.'
-    $davPort = Port
-    $davUrl = "http://127.0.0.1:$davPort"
-    $null = Launch $python @('-u',(Join-Path $PSScriptRoot 'fixture-webdav.py'),'--port',"$davPort") -pipe
-    $null = Await { Dav-State } 'Loopback WebDAV did not start.'
 
     $registryFile = Join-Path $broker.config 'remotes.toml'
     @"
@@ -300,29 +280,6 @@ token = "$($other.token)"
         @((Api $broker '/sessions') | Where-Object id -eq $sshSession.id).Count -eq 0) 'SSH session was not isolated to the peer.'
     Pass 'Same alias reaches the bound peer OpenSSH session only.'
 
-    foreach ($item in @(@($broker,$localPath), @($peer,$originalPath), @($other,$otherPath))) {
-        $configured = Set-Target $item[0] $item[1] -Secrets
-        Check ($configured.sync_password_configured -and $configured.remote_path -ceq $item[1]) 'Fixture WebDAV config failed.'
-    }
-    $fromPeer = Api $broker "$path/webdav/config"
-    $fromOther = Api $broker "$otherRoute/webdav/config"
-    Check ($fromPeer.remote_path -ceq $originalPath -and $fromOther.remote_path -ceq $otherPath -and
-        (Api $broker '/webdav/config').remote_path -ceq $localPath) 'WebDAV service reads were misrouted.'
-
-    $oldTarget = @{ expected_target = Target $originalPath }
-    Check ((Api $broker "$limited/webdav/push" POST $oldTarget -Raw).StatusCode -eq 403) 'Restricted registration can upload.'
-    Check ((Api $broker "$plain/webdav/push" POST $oldTarget -Raw).StatusCode -eq 403) 'Plain non-IP registration can upload.'
-    Check ((Api $broker "$path/webdav/push" POST @{} -Raw).StatusCode -eq 412) 'Unbound upload accepted.'
-    Check ((Api $broker "$path/webdav/push" POST $oldTarget -Raw -LocalInstance ([Guid]::NewGuid())).StatusCode -ge 400) 'Wrong local instance accepted.'
-    $wrongPeer = "/remote-workflow/$peerAlias/$revision/$($other.health.instance_id)"
-    Check ((Api $broker "$wrongPeer/webdav/push" POST $oldTarget -Raw).StatusCode -ge 400) 'Wrong peer instance accepted.'
-    $wrongVersion = Prefix $peerAlias ('f' * 64) $peer
-    Check ((Api $broker "$wrongVersion/webdav/push" POST $oldTarget -Raw).StatusCode -ge 400) 'Wrong registry revision accepted.'
-    $changed = Set-Target $peer $changedPath
-    Check ((Api $broker "$path/webdav/push" POST $oldTarget -Raw).StatusCode -eq 412) 'Changed saved target accepted.'
-    Check (@(Uploads).Count -eq 0 -and @((Dav-State).requests).Count -eq 0) 'A refused submission contacted WebDAV.'
-    Pass 'Restricted scope, insecure registration, missing target, wrong instances or revision, and stale target produce zero DAV requests.'
-
     $resident = Api $peer '/resident-sessions' POST @{ host = 'local' }
     Check ($resident.id -and @((Api $broker "$path/resident-sessions") | Where-Object id -ceq $resident.id).Count -eq 1 -and
         @((Api $broker "$otherRoute/resident-sessions") | Where-Object id -ceq $resident.id).Count -eq 0) 'Resident inventory leaked across services.'
@@ -334,10 +291,10 @@ token = "$($other.token)"
         Open-Management
         Select-Item Service $limitedAlias -Expand
         $null = Await { (Text Source) -like "*$limitedAlias*" } 'Restricted registration did not bind.'
-        Check (!(Control WebDavPush).Current.IsEnabled -and !(Control Resident).Current.IsEnabled) 'Restricted UI actions were enabled.'
+        Check (!(Control WebDavV2).Current.IsEnabled -and !(Control Resident).Current.IsEnabled) 'Restricted UI actions were enabled.'
         Select-Item Service $plainAlias -Expand
         $null = Await { (Text Source) -like "*$plainAlias*" } 'Plain registration did not bind.'
-        Check (!(Control WebDavPush).Current.IsEnabled) 'Untrusted UI upload was enabled.'
+        Check (!(Control WebDavV2).Current.IsEnabled) 'Untrusted UI upload was enabled.'
         Select-Item Service $peerAlias -Expand
         $null = Await { (Text Source) -like "*$peerAlias*" } 'Unrestricted registration did not bind.'
 
@@ -356,29 +313,6 @@ token = "$($other.token)"
         Check (@((Api $broker '/audit?limit=100') | Where-Object command -CEQ "echo b16-ui-$run").Count -eq 0) 'Execution fell back to the broker.'
         Pass 'WinUI resident detail and exact prefill lead to explicit peer-only execution and output.'
 
-        Click WebDav
-        Set-Field WebDavRemotePath 'b16-unsaved.backup'
-        Click WebDavPush
-        $null = Await { (Text Status) -like '*未保存*' } 'WebDAV draft did not block quick sync.'
-        Check (@(Uploads).Count -eq 0 -and (Api $peer '/webdav/config').remote_path -ceq $changedPath) 'A draft changed WebDAV state.'
-        Set-Field WebDavRemotePath $changedPath
-        Click WebDavPush
-        Confirm WebDavConfirm -Cancel
-        $null = Await { (Text Status) -like '*已取消*' } 'Cancel did not complete.'
-        Check (@(Uploads).Count -eq 0) 'Cancel uploaded a backup.'
-        Click WebDavPush
-        $null = Dialog WebDavConfirm
-        $null = Set-Target $peer $originalPath
-        Confirm WebDavConfirm
-        $null = Await { (Text Status) -like '*已变化*' } 'Changed target was not refused by WinUI.'
-        Check (@(Uploads).Count -eq 0) 'Changing the saved configuration during confirmation uploaded a backup.'
-        Pass 'WinUI draft, cancel and mid-confirmation target change produce zero PUTs.'
-
-        $null = Set-Target $peer $changedPath
-        $null = Relay reset
-        Click WebDavPush
-        Confirm WebDavConfirm
-        $null = Await { (Text Result) -like '*已上传对端加密备份*' } 'WinUI upload did not finish.'
     } else {
         $request = @{ host = 'local'; command = "echo b16-fixture-$run"; force = $false; change_id = "b16-$run" }
         $execution = Api $broker "$path/local-exec" POST $request
@@ -386,64 +320,8 @@ token = "$($other.token)"
             @((Api $broker '/audit?limit=100') | Where-Object change_id -CEQ $request.change_id).Count -eq 0 -and
             @((Api $broker "$path/audit?host=local&limit=100") | Where-Object change_id -CEQ $request.change_id).Count -ge 1) 'Peer-only exec or audit binding failed.'
         Pass 'Bound one-shot execution returned peer output and a matching read-only audit entry.'
-        $null = Relay reset
-        $upload = Api $broker "$path/webdav/push" POST @{ expected_target = Target $changedPath }
-        Check ($upload.last_success -and $upload.last_remote_path -ceq $changedPath) 'Broker did not confirm the bound upload.'
     }
 
-    Check (@(Uploads).Count -eq 1 -and @((Relay stats).requests | Where-Object path -CEQ '/webdav/push').Count -eq 1) 'Confirmed upload did not produce exactly one PUT and one forwarded request.'
-    Assert-Encrypted $changedPath
-    Check (!(Dav-State).objects.PSObject.Properties["/$localPath"] -and !(Dav-State).objects.PSObject.Properties["/$otherPath"]) 'Other service destination was written.'
-    Pass 'One bound submission writes one encrypted backup at the selected peer destination.'
-
-    $saved = @{ expected_target = Target $changedPath }
-    if (!$FixtureOnly) {
-        Click WebDavTest
-        Confirm WebDavConfirm
-        $null = Await { (Text Result) -like '*测试通过*' } 'WinUI WebDAV test did not finish.'
-        Click WebDavPull
-        Confirm WebDavConfirm
-        $null = Await { (Text Result) -like '*已校验备份*' } 'WinUI WebDAV download did not finish.'
-        Click WebDavRestoreDownload
-        Confirm WebDavConfirm
-        $null = Await { (Text Result) -like '*已从已下载备份*' } 'WinUI bound download restore did not finish.'
-    } else {
-        $tested = Api $broker "$path/webdav/test" POST $saved
-        $pull = Api $broker "$path/webdav/pull" POST $saved
-        Check ($tested.last_success -and $pull.id -and $pull.remote_path -ceq $changedPath -and
-            (Test-Path -LiteralPath $pull.path)) 'Bound test or pull did not produce a valid result.'
-        $restored = Api $broker "$path/webdav/restore" POST ($saved + @{ download_id = $pull.id })
-        Check ($restored.source -ceq 'download' -and $restored.download_id -ceq $pull.id -and $restored.backup_id) 'Bound restore missed its exact download.'
-    }
-    Check (@(Uploads).Count -eq 1 -and (Api $broker '/webdav/config').remote_path -ceq $localPath -and
-        (Api $other '/webdav/config').remote_path -ceq $otherPath) 'Test or restore caused a cross-service write.'
-    Pass 'Test, validated download and restore use the original registered service and exact download ID.'
-
-    $null = Relay reset
-    $null = Relay set @{ rules = @{ '/webdav/push' = @{ mode = 'drop'; method = 'POST'; times = 1; exact = $true } } }
-    if (!$FixtureOnly) {
-        Click WebDavPush
-        Confirm WebDavConfirm
-        $null = Await { (Text Result) -like '*只读核对*' -and (Text Status) -like '*待核对*' } 'Lost receipt was not left pending.'
-        Check (!(Control Service).Current.IsEnabled -and !(Control WebDavPush).Current.IsEnabled) 'Pending upload allowed selection or resend.'
-        Click Readback
-        $null = Await { (Text Result) -like '*缺少可关联的回执*' } 'Readback incorrectly confirmed the lost upload.'
-    } else {
-        $lost = Api $broker "$path/webdav/push" POST $saved -Raw
-        Check ($lost.StatusCode -eq 502 -and ($lost.Content | ConvertFrom-Json).code -ceq 'remote_service_receipt_unknown') 'Lost reply failed to surface as an unknown receipt.'
-        $after = Api $broker "$path/webdav/config"
-        Check ($after.status.last_action -ceq 'upload' -and $after.status.last_success) 'Read-only lookup missed peer status.'
-    }
-    $trace = @((Relay stats).requests)
-    $pushes = @($trace | Where-Object { $_.path -ceq '/webdav/push' -and $_.method -ceq 'POST' })
-    Check ($pushes.Count -eq 1 -and $pushes[0].mode -ceq 'drop' -and @(Uploads).Count -eq 2) 'Lost reply produced a duplicate upload.'
-    Check (@($trace | Where-Object { $_.path -ceq '/webdav/config' -and $_.method -ceq 'GET' -and
-        $_.at -gt $pushes[0].at }).Count -gt 0) 'No read-only check followed the lost reply.'
-    Check (!(Dav-State).objects.PSObject.Properties["/$localPath"] -and !(Dav-State).objects.PSObject.Properties["/$otherPath"]) 'Lost reply fell back to a different destination.'
-    Assert-Encrypted $changedPath
-    Evidence 'relay-readback' $trace
-    Evidence 'dav' (Dav-State)
-    Pass 'Lost reply causes one real PUT and read-only checking without resend or fallback.'
 } catch {
     $failure = $_
 } finally {

@@ -57,10 +57,6 @@ import type {
   TerminalBroadcastRequest,
   TerminalBroadcastResponse,
   TrustHostFingerprintRequest,
-  WebDavSyncConfig,
-  WebDavSyncSaveRequest,
-  WebDavSyncStatus,
-  WebDavRecoveryResult,
   WebhookConfig,
   ContainerDiscoveryTarget,
   ContainerRuntimeInfo,
@@ -194,15 +190,6 @@ export const api = {
       ...(options?.copyConflicts !== undefined ? { copyConflicts: options.copyConflicts } : {}),
     }),
 
-  // WebDAV sync
-  getWebDavSyncConfig: () => invoke<WebDavSyncConfig>("get_webdav_sync_config"),
-  setWebDavSyncConfig: (config: WebDavSyncSaveRequest) =>
-    invoke<WebDavSyncConfig>("set_webdav_sync_config", { config }),
-  getWebDavSyncStatus: () => invoke<WebDavSyncStatus>("get_webdav_sync_status"),
-  testWebDavSync: () => invoke<WebDavSyncStatus>("test_webdav_sync"),
-  pushWebDavSync: (syncContext = false) => invoke<WebDavSyncStatus>("push_webdav_sync", { syncContext }),
-  downloadWebDavSync: (outputPath: string) => invoke<WebDavRecoveryResult>("download_webdav_sync", { outputPath }),
-  restoreWebDavSync: () => invoke<WebDavRecoveryResult>("restore_webdav_sync"),
 
   // Local-only terminal recordings. These files may contain secrets and are
   // intentionally excluded from WebDAV configuration snapshots.
@@ -214,7 +201,7 @@ export const api = {
   deleteRecording: (id: string) =>
     invoke<RecordingInfo>("delete_recording", { id, confirmed: true }),
 
-  // V4-3: config snapshots + templates (independent of WebDAV sync above —
+  // V4-3: config snapshots + templates (independent of WebDAV —
   // reuses the same backup-directory mechanism, but works with no WebDAV
   // configured at all).
   listConfigSnapshots: () => invoke<ConfigSnapshotInfo[]>("list_config_snapshots_cmd"),

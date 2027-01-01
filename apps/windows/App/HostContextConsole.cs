@@ -16,13 +16,6 @@ public sealed partial class MainWindow
 {
     private Action? refreshSyncedContext;
 
-    private void ContextSyncCompleted(DaemonClient source, DesktopWebDavStatus result)
-    {
-        if (closed || client != source || result.SyncEffect == "unchanged") return;
-        QueueHostContextSummaries(refresh: true);
-        refreshSyncedContext?.Invoke();
-    }
-
     private Task OpenHostContext(HostEntry host, HostContextTab tab = HostContextTab.Memory) =>
         RunManagement(async (source, ct) =>
         {

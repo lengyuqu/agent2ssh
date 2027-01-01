@@ -292,8 +292,8 @@ class WebhookServer:
 
 
 STRIPPED_BLOCKS = (
-    "/config/snapshots", "/config/templates", "/webdav/config", "/webdav/test",
-    "/webdav/push", "/webdav/pull", "/webdav/restore", "/containers",
+    "/config/snapshots", "/config/templates", "/webdav/v2/config",
+    "/containers",
     "/redact/clipboard", "/redact/rules", "/highlight/rules", "/webhook/config",
     "/algo/prefs", "/recordings",
 )
@@ -1366,126 +1366,6 @@ def run_checks(fx, evidence=None):
     ok("pm22.clipboard.redaction_boundary_corrupt_fail_closed",
        boundary_bytes=1048576, over_status=413, corrupt_status=500)
 
-    # ── PM19 WebDAV against local DAV server ────────────────────────────────
-    status, dav_view = req("GET", "/webdav/config")
-    check(status == 200 and dav_view["enabled"] is False, dav_view)
-    remote_path = "backup/agent2.a2s"
-    object_path = "/backup/agent2.a2s"
-    save_payload = {
-        "enabled": True, "url": fx.dav.base_url, "username": "user",
-        "password": "pass", "sync_password": "sync-secret", "remote_path": remote_path,
-    }
-    status, saved_dav = req("PUT", "/webdav/config", save_payload)
-    check(status == 200 and saved_dav["enabled"] is True and saved_dav["configured"] is True,
-          saved_dav)
-    check(saved_dav["password_configured"] and saved_dav["sync_password_configured"], saved_dav)
-    saved_text = json.dumps(saved_dav)
-    check("sync-secret" not in saved_text and '"pass"' not in saved_text, saved_text)
-    dav_file_text = (check_profile / "webdav_sync.json").read_text()
-    check("sync-secret" not in dav_file_text and '"password"' not in dav_file_text
-          and '"pass"' not in dav_file_text, dav_file_text)
-    status, kept = req("PUT", "/webdav/config", {"password": "", "sync_password": ""})
-    check(status == 200 and kept["password_configured"] and kept["sync_password_configured"], kept)
-    ok("pm19.webdav.save_blank_keeps_secrets_hidden",
-       remote_path=saved_dav["remote_path"])
-
-    status, tested = req("POST", "/webdav/test")
-    check(status == 200 and tested["last_action"] == "test" and tested["last_success"] is True,
-          (status, tested))
-    status, _ = req("PUT", "/webdav/config", {"password": "wrong-pass"})
-    check(status == 200, status)
-    status, failed_test = req("POST", "/webdav/test")
-    check(status == 502 and "webdav" in failed_test.get("error", "").lower(), (status, failed_test))
-    status, failed_view = req("GET", "/webdav/config")
-    check(failed_view["status"]["last_success"] is False
-          and failed_view["status"]["last_action"] == "test", failed_view["status"])
-    req("PUT", "/webdav/config", {"password": "pass"})
-    ok("pm19.webdav.test_ok_and_wrong_password_502",
-       failure=failed_test.get("error", "")[:48])
-
-    status, pushed = req("POST", "/webdav/push")
-    check(status == 200 and pushed["last_action"] == "upload" and pushed["last_success"] is True,
-          (status, pushed))
-    uploaded = fx.dav.object(object_path)
-    check(uploaded and len(uploaded) > 100, "remote backup missing")
-    check(b"127.0.0.1" not in uploaded and b"\"hosts\"" not in uploaded,
-          "remote backup is not encrypted")
-    ok("pm19.webdav.push_encrypted", bytes=len(uploaded))
-
-    live_files = ["hosts.json", "policy.toml", "execution_limits.toml"]
-    before_hashes = {name: hashlib.sha256((check_profile / name).read_bytes()).hexdigest()
-                     for name in live_files if (check_profile / name).exists()}
-    status, pulled = req("POST", "/webdav/pull")
-    check(status == 200 and pulled["file_count"] >= len(before_hashes), (status, pulled))
-    after_hashes = {name: hashlib.sha256((check_profile / name).read_bytes()).hexdigest()
-                    for name in before_hashes}
-    check(before_hashes == after_hashes, "pull modified live config")
-    check(Path(pulled["path"]).is_file(), pulled)
-    download_id = pulled["id"]
-    ok("pm19.webdav.pull_no_local_change", download_id=download_id,
-       files=pulled["file_count"], bytes=pulled["bytes"])
-
-    add_host("dav-added")
-    check(b"dav-added" in (check_profile / "hosts.json").read_bytes(), "host add failed")
-    status, restored_cloud = req("POST", "/webdav/restore", {})
-    check(status == 200 and restored_cloud["source"] == "remote"
-          and restored_cloud["download_id"] is None, (status, restored_cloud))
-    check((check_profile / "hosts.json").read_bytes() == hosts_baseline,
-          "cloud restore did not roll hosts.json back")
-    rollback_id = restored_cloud["backup_id"]
-    status, snaps = req("GET", "/config/snapshots")
-    check(any(s["id"] == rollback_id and s["label"] == "pre-cloud-restore" for s in snaps),
-          "pre-cloud-restore snapshot missing")
-    ok("pm19.webdav.restore_remote_with_snapshot", backup_id=rollback_id,
-       files=restored_cloud["file_count"])
-
-    status, _ = req("POST", f"/config/snapshots/{rollback_id}/restore")
-    check(status == 200 and b"dav-added" in (check_profile / "hosts.json").read_bytes(),
-          "undo cloud restore failed")
-    add_host("dav-added-2")
-    status, restored_download = req("POST", "/webdav/restore", {"download_id": download_id})
-    check(status == 200 and restored_download["source"] == "download"
-          and restored_download["download_id"] == download_id, (status, restored_download))
-    check((check_profile / "hosts.json").read_bytes() == hosts_baseline,
-          "restore from download did not roll back")
-    status, _ = req("POST", f"/config/snapshots/{restored_download['backup_id']}/restore")
-    check(status == 200 and b"dav-added-2" in (check_profile / "hosts.json").read_bytes(),
-          "undo download restore failed")
-    ok("pm19.webdav.restore_download_and_undo", download_id=download_id)
-
-    # Wrong sync password and corrupt backup keep live config untouched.
-    before_bad = {name: hashlib.sha256((check_profile / name).read_bytes()).hexdigest()
-                  for name in live_files}
-    req("PUT", "/webdav/config", {"sync_password": "wrong-sync"})
-    status, bad_sync = req("POST", "/webdav/pull")
-    check(status == 400 and "invalid cloud backup" in bad_sync.get("error", "").lower(),
-          (status, bad_sync))
-    req("PUT", "/webdav/config", {"sync_password": "sync-secret"})
-    fx.dav.put_raw(object_path, b"not-a-valid-encrypted-backup")
-    status, bad_backup = req("POST", "/webdav/pull")
-    check(status == 400 and "invalid cloud backup" in bad_backup.get("error", "").lower(),
-          (status, bad_backup))
-    fx.dav.put_raw(object_path, uploaded)
-    after_bad = {name: hashlib.sha256((check_profile / name).read_bytes()).hexdigest()
-                 for name in live_files}
-    check(before_bad == after_bad, "failed pull modified live config")
-    ok("pm19.webdav.wrong_sync_password_and_corrupt_backup",
-       sync_error=bad_sync.get("code") or "invalid_backup",
-       backup_error=bad_backup.get("error", "")[:40])
-
-    # Unreachable WebDAV service fails fast with 502.
-    dead_url = f"http://127.0.0.1:{reserve_port()}"
-    req("PUT", "/webdav/config", {"url": dead_url})
-    status, dead_test = req("POST", "/webdav/test")
-    check(status == 502, (status, dead_test))
-    req("PUT", "/webdav/config", {"url": fx.dav.base_url})
-    status, recovered = req("POST", "/webdav/test")
-    check(status == 200 and recovered["last_success"] is True, recovered)
-    ok("pm19.webdav.unavailable_502_recovered", error=dead_test.get("error", "")[:48])
-
-    # Restore baseline snapshot so later checks/tests start from baseline hosts.
-    req("POST", f"/config/snapshots/{baseline_id}/restore")
-    check((check_profile / "hosts.json").read_bytes() == hosts_baseline, "baseline restore failed")
 
     # ── PM18/PM19 persistence across daemon restart ─────────────────────────
     status, persist_snap = req("POST", "/config/snapshots", {"label": "p3-persist"})
@@ -1494,15 +1374,7 @@ def run_checks(fx, evidence=None):
     status, snaps_after = req("GET", "/config/snapshots")
     check(status == 200 and any(s["id"] == persist_id and s["label"] == "p3-persist"
                                 for s in snaps_after), snaps_after)
-    status, dav_after = req("GET", "/webdav/config")
-    check(status == 200 and dav_after["enabled"] is True
-          and dav_after["password_configured"] is True
-          and dav_after["sync_password_configured"] is True
-          and dav_after["url"] == fx.dav.base_url, dav_after)
-    status, tested_after = req("POST", "/webdav/test")
-    check(status == 200 and tested_after["last_success"] is True, tested_after)
-    ok("pm18_pm19.persistence_after_restart",
-       snapshot=persist_id, webdav_enabled=True)
+    ok("pm18.persistence_after_restart", snapshot=persist_id)
 
     # ── PM23 console + health; sync config + logger hygiene ─────────────────
     status, health = req("GET", "/health")
@@ -1519,7 +1391,7 @@ def run_checks(fx, evidence=None):
     # Secrets must not leak into config files, app.log or daemon.log.
     leak_needles = ["sync-secret", "wrong-sync", "wrong-pass", "wh-secret", "hunter2"]
     checked_blobs = []
-    for path in [check_profile / "webdav_sync.json", check_profile / "app.log",
+    for path in [check_profile / "webdav_v2.json", check_profile / "app.log",
                  fx.root / "daemon-check.log", check_profile / "webhook.toml"]:
         if path.exists():
             checked_blobs.append((path.name, path.read_bytes()))
@@ -1536,7 +1408,7 @@ def run_checks(fx, evidence=None):
     status, stripped_health = http_json(stripped_addr, stripped_token, "GET", "/health")
     check(status == 200 and "capabilities" not in stripped_health
           and stripped_health.get("version") and stripped_health.get("pid"), stripped_health)
-    for method, path in [("GET", "/config/snapshots"), ("GET", "/webdav/config"),
+    for method, path in [("GET", "/config/snapshots"), ("GET", "/webdav/v2/config"),
                          ("GET", "/containers/runtimes"), ("POST", "/redact/clipboard"),
                          ("GET", "/recordings/config"), ("GET", "/algo/prefs")]:
         payload = {"text": "x"} if path == "/redact/clipboard" else None

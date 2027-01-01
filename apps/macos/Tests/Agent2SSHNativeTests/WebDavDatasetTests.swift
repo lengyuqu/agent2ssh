@@ -3,7 +3,7 @@ import Testing
 @testable import Agent2SSHNative
 
 @MainActor
-private final class DatasetFixture: WebDavDatasetService {
+final class DatasetFixture: WebDavDatasetService {
     let instance = UUID()
     let datasetID = UUID()
     let conflictID = UUID()

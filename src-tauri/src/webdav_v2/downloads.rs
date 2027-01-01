@@ -5,15 +5,11 @@ use super::{
     coordinator::LocalDataset,
     envelope,
     local::{target_key, LocalStore},
-    migration::{self, LegacyInput, LegacyOptions, LegacySource},
     remote::Remote,
-    settings::PreferenceSupport,
-    transaction,
 };
-use crate::{desktop_webdav, secrets::PortableSecretStore, store, store_commit};
+use crate::{desktop_webdav, store, store_commit};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -25,19 +21,11 @@ type Result<T> = std::result::Result<T, Error>;
 #[serde(deny_unknown_fields)]
 pub struct DownloadRequest {
     pub expected_target: ExpectedTarget,
-    pub backup_id: Option<BackupId>,
-    pub legacy_download_id: Option<String>,
-    pub legacy_cli_url: Option<String>,
-    #[serde(default)]
-    pub accounts: BTreeMap<String, String>,
-    #[serde(default)]
-    pub use_paired_source: bool,
+    pub backup_id: BackupId,
 }
 #[derive(Serialize)]
 pub struct DownloadResult {
     pub download_id: DownloadId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comparison: Option<crate::desktop_sync::BackupComparison>,
     pub dataset_id: DatasetId,
     pub objects: usize,
     pub needs_credentials: usize,
@@ -97,105 +85,23 @@ pub async fn download(
     let kind = PackageKind::Backup {
         backup_id: BackupId::try_from(id.as_uuid())?,
     };
-    let mut comparison = None;
-    let mut payload = match (
-        request.backup_id,
-        request.legacy_download_id,
-        request.legacy_cli_url,
-    ) {
-        (Some(backup), None, None) if !request.use_paired_source && request.accounts.is_empty() => {
-            let remote = Remote::bind(
-                &target,
-                &target,
-                binding.config_space_id,
-                secrets.http_password.as_deref().map(String::as_str),
-                Duration::from_secs(60),
-            )?;
-            let object = remote
-                .read_backup(backup, binding.dataset_id, &envelope::verifier(pass))
-                .await?;
-            envelope::decrypt_payload(
-                pass,
-                &object.bytes,
-                PackageKind::Backup { backup_id: backup },
-                binding.dataset_id,
-            )?
-        }
-        (None, desktop, cli) if desktop.is_some() != cli.is_some() => {
-            let remote = Remote::bind(
-                &target,
-                &target,
-                binding.config_space_id,
-                secrets.http_password.as_deref().map(String::as_str),
-                Duration::from_secs(60),
-            )?;
-            let dataset = remote
-                .read_head(binding.dataset_id, &envelope::verifier(pass))
-                .await?
-                .map(|v| v.identity.dataset_id)
-                .or(path.seed_dataset(&target)?)
-                .unwrap_or_default();
-            let desktop_files;
-            let cli_files;
-            let input = if let Some(previous) = desktop {
-                desktop_files = desktop_webdav::legacy_dataset_download(&previous)?;
-                LegacyInput::Desktop {
-                    package: &desktop_files.0,
-                    password: &desktop_files.1,
-                }
-            } else {
-                cli_files = crate::webdav_sync::historical_files(
-                    cli.as_deref().ok_or(Error::InvalidRequest)?,
-                )
-                .await?;
-                LegacyInput::Cli {
-                    marker: &cli_files.marker,
-                    objects: &cli_files.objects,
-                    password: cli_files.password.as_deref().map(String::as_str),
-                }
-            };
-            let before = crate::desktop_sync::Snapshot::capture_for_comparison().ok();
-            transaction::with_local_snapshot(|dir| {
-                let hosts = super::local::raw_hosts(dir)?;
-                let bytes = if request.use_paired_source {
-                    Some(fs::read(dir.join("secrets.enc")).map_err(|_| Error::NeedsCredentials)?)
-                } else {
-                    None
-                };
-                let vault = bytes
-                    .as_deref()
-                    .map(PortableSecretStore::open)
-                    .transpose()?;
-                let source = if request.use_paired_source {
-                    Some(LegacySource {
-                        hosts: hosts.as_deref().ok_or(Error::NeedsCredentials)?,
-                        vault: vault.as_ref(),
-                        key_root: Some(dir),
-                    })
-                } else {
-                    None
-                };
-                let scope = Scope::default();
-                let mut options = LegacyOptions::archive_only(
-                    binding.config_space_id,
-                    dataset,
-                    &scope,
-                    &request.accounts,
-                    PreferenceSupport::CloseWindowAction,
-                );
-                options.source = source;
-                let candidate = migration::prepare(input, options)?;
-                comparison = before
-                    .as_ref()
-                    .and_then(|snapshot| candidate.compare_with(snapshot).ok());
-                if !candidate.needs_accounts.is_empty() {
-                    return Err(Error::InvalidRequest);
-                }
-                candidate.into_backup(BackupId::try_from(id.as_uuid())?)
-            })?
-        }
-        _ => return Err(Error::InvalidRequest),
-    };
+    let backup = request.backup_id;
+    let remote = Remote::bind(
+        &target,
+        &target,
+        binding.config_space_id,
+        secrets.http_password.as_deref().map(String::as_str),
+        Duration::from_secs(60),
+    )?;
+    let object = remote
+        .read_backup(backup, binding.dataset_id, &envelope::verifier(pass))
+        .await?;
+    let mut payload = envelope::decrypt_payload(
+        pass,
+        &object.bytes,
+        PackageKind::Backup { backup_id: backup },
+        binding.dataset_id,
+    )?;
     payload.package_kind = kind;
     let data = envelope::encrypt_payload(pass, &payload)?;
     if desktop_webdav::dataset_target_secrets(&target)?.generation != secrets.generation {
@@ -207,7 +113,6 @@ pub async fn download(
     store::write_private_bytes(&file, &data).map_err(|_| Error::LocalRecoveryRequired)?;
     Ok(DownloadResult {
         download_id: id,
-        comparison,
         dataset_id: payload.dataset.dataset_id,
         objects: payload.dataset.objects.len(),
         needs_credentials: payload

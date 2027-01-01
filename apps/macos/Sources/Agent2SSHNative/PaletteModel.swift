@@ -101,7 +101,6 @@ struct WebDavPaletteRequest: Equatable, Sendable {
     private let revision: UUID?
     private let service: String?
     private let storeEpoch: UUID
-    private let target: DesktopWebDavTarget?
     private let usesDataset: Bool
     private let datasetTarget: WebDavDatasetTarget?
 
@@ -112,7 +111,6 @@ struct WebDavPaletteRequest: Equatable, Sendable {
         revision = workspace.hostRevision
         service = workspace.remoteServiceName
         storeEpoch = workspace.webdav.epoch
-        target = workspace.webdav.config.map(DesktopWebDavTarget.init)
         usesDataset = workspace.webdav.dataset.supported
         datasetTarget = workspace.webdav.dataset.config?.expectedTarget
     }
@@ -126,9 +124,8 @@ struct WebDavPaletteRequest: Equatable, Sendable {
 
     @MainActor
     func availability(in workspace: Workspace) -> PaletteAvailability {
-        guard matchesService(workspace), usesDataset == workspace.webdav.dataset.supported,
-              usesDataset ? datasetTarget == workspace.webdav.dataset.config?.expectedTarget
-                  : target == workspace.webdav.config.map(DesktopWebDavTarget.init) else {
+        guard matchesService(workspace), usesDataset, workspace.webdav.dataset.supported,
+              datasetTarget == workspace.webdav.dataset.config?.expectedTarget else {
             return .disabled(L("导航来源已变化，请重新选择。"))
         }
         guard workspace.available, revision != nil else {
@@ -148,21 +145,13 @@ struct WebDavPaletteRequest: Equatable, Sendable {
         guard workspace.configSync.pendingConfirmation == nil else {
             return .disabled(L("请先完成当前配置确认。"))
         }
-        let store = workspace.webdav
-        if usesDataset { return .enabled }
-        if service != nil, store.config == nil, store.canConfirmRemoteTarget,
-           !store.formDirty, !store.loading, store.busy == nil, store.pendingConfirmation == nil {
-            return .enabled
-        }
-        if let reason = store.pushUnavailableReason { return .disabled(reason) }
         return .enabled
     }
 
     @MainActor
     func prepare(in workspace: Workspace) -> Bool {
         guard service == nil, availability(in: workspace).isEnabled else { return false }
-        if usesDataset { workspace.webdav.dataset.requestPalettePreview() }
-        else if !workspace.webdav.beginPush() { return false }
+        workspace.webdav.dataset.requestPalettePreview()
         workspace.settingsSection = .configSync
         return true
     }
@@ -170,27 +159,9 @@ struct WebDavPaletteRequest: Equatable, Sendable {
     @MainActor
     func prepareRegistered(in workspace: Workspace, openSettings: @MainActor () -> Bool) async -> Bool {
         guard service != nil, availability(in: workspace).isEnabled else { return false }
-        let store = workspace.webdav
-        if usesDataset {
-            guard openSettings() else { return false }
-            store.dataset.requestPalettePreview()
-            return true
-        }
-        await store.loadConfig(force: true)
-        guard !Task.isCancelled, matchesService(workspace), store.loadError == nil,
-              let current = store.config.map(DesktopWebDavTarget.init), target == nil || target == current
-        else { return false }
-        let refreshed = Self(workspace)
-        guard refreshed.availability(in: workspace).isEnabled, openSettings() else { return false }
-        return store.beginPush(registeredShortcut: refreshed)
-    }
-
-    @MainActor
-    func canConfirmRegistered(in workspace: Workspace) -> Bool {
-        service != nil && revision != nil && target != nil && matchesService(workspace)
-            && target == workspace.webdav.config.map(DesktopWebDavTarget.init)
-            && RemoteManagementDestination.settings(.webdav).isAvailable(in: workspace)
-            && workspace.configSync.pendingConfirmation == nil
+        guard openSettings() else { return false }
+        workspace.webdav.dataset.requestPalettePreview()
+        return true
     }
 }
 
@@ -763,8 +734,7 @@ enum PaletteModel {
         let request = WebDavPaletteRequest(workspace)
         return PaletteCommand(
             id: "tool:webdav-sync", group: .tools, title: L("WebDAV 立即同步…"),
-            detail: workspace.webdav.dataset.supported
-                ? L("在 WebDAV 设置中核对目标并预览同步") : L("在 WebDAV 设置中核对目标并确认上传"), shortcut: nil, systemImage: "arrow.triangle.2.circlepath",
+            detail: L("在 WebDAV 设置中核对目标并预览同步"), shortcut: nil, systemImage: "arrow.triangle.2.circlepath",
             keywords: ["WebDAV", "Sync now", "upload", "backup", "立即同步", "上传", "备份"],
             availability: request.availability(in: workspace), destination: .webDavSync(request))
     }

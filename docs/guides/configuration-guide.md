@@ -36,13 +36,13 @@ Agent2SSH 的所有配置和数据文件存储在 `~/.agent2ssh/` 目录下。�
   remotes.toml     # 远程守护进程注册表
   webhook.toml     # Webhook 通知配置
   environments.toml # 可选的自定义本地终端环境（local:<id>）
-  webdav.toml      # 可选 WebDAV 同步配置
+  webdav_v2.json   # 当前同步目标，认证材料保存在本机凭据库
   redact_rules.json      # A24 脱敏规则（seed-once，权威；设置面板可增删改）
   highlight_rules.json   # B24 终端高亮规则（设置面板可增删改）
   copy_redact_rules.json # G4 复制块脱敏规则（seed-once，无编辑界面）
   recording.json   # 终端录制开关（默认关闭）
   recordings/      # 本地 asciicast v2 录制（敏感，不同步）
-  sync_version.json # 最近一次 WebDAV 同步应用的全局版本标记
+  webdav-v2/       # 本地基线、事务、操作记录与加密历史
   backups/         # 同步/写入前的本地版本备份
   keys/            # SSH 密钥存储目录
 ```
@@ -1306,63 +1306,17 @@ macOS 和 Windows 原生端在 **设置 → WebDAV → V2 → 本机自动备份
 
 本机历史保存在配置目录的 `webdav-v2/history/`，与最近一次事务撤销、云端版本备份分开管理。历史包和索引使用本机密钥加密，单独复制历史目录无法在新机恢复。备份基于 V2 的逻辑对象和可用凭据，不包含操作系统信任记录或任意外部私钥文件。
 
-### 旧版 V1 同步
+### 同步与旧备份
 
-Agent2SSH 的桌面上传与 CLI/daemon 同步共用 `webdav_sync::SYNCABLE_FILES` 白名单：`hosts.json`、`playbooks.toml`、`risk_rules.toml`、`policy.toml`、`policy.json`、`execution_limits.toml`、`anomaly.toml`、`webhook.toml`、`app_preferences.json`。
+WebDAV 使用 V2。旧云端文件保留，旧版独立桌面备份仍可用 `agent2ssh webdav decrypt` 离线解密。V2 包请在原目标预览恢复。
 
-不包含 `keys/` 私钥目录、`secrets.enc` 凭据库、`known_hosts.json` 信任库、`snippets.json`、`approval_policies.toml`、`daemon.token`、`daemon_tokens.toml`、`remotes.toml`、审计/日志、录制、活动转发等本机状态。白名单里的 `hosts.json` 或 `webhook.toml` 仍可能含有旧格式凭据或 webhook secret，因此上传要求加密。
-
-### 连接档案与共享记忆
-
-只要有已绑定的连接，桌面加密备份、CLI 版本化同步和本机配置快照都包含 `host-context.v1.json`。它由保存时的主机和连接资料共同生成，包含登录身份、sudo 和 su 三态、Markdown 正文、分类、标签、固定、归档和全部条目修订。它不是可直接覆盖本机数据库的文件。连接回执、分页密钥、主机信任和本机路径绑定不随它迁移。团队配置导出和模板仍不携带记忆。
-
-**第一次用两台机器接力**
-
-1. 在 A 上核对保存的 WebDAV 目标和加密密码，手动上传完整备份。手动上传会替换同名远端备份。
-2. 在 B 上先保留本地快照，配置相同的 WebDAV 文件和加密密码。先下载，再确认恢复。恢复会替换便携配置；仅下载不会修改连接。两端应使用支持 `webdav.host_context.v1` 的版本。旧客户端无法识别新备份成员，旧版上传也可能覆盖新备份。
-3. 核对两台机器的目标后分别开启本机自动备份。应用运行期间，在启用或重新接入服务、桌面端更改和十分钟周期到达时检查远端。短时间修改合并为一次检查。其他 Harness 直接修改的数据最迟在下一次成功的周期检查时处理。未保存的表单、服务断线、目标变更或上次写入结果不明会延缓或暂停调度。
-4. 同一份备份恢复出的连接可自动交换档案和记忆。只合并能证明是同一连接、同一路由的数据，不按名称或 IP 猜测。新设备独立添加的同名连接应先核对并手动恢复。普通主机配置、策略与剧本不自动从云端覆盖本机。远端普通配置变化时请先核对。
-
-**冲突和恢复**　自动检查会先读取云端版本并跳过未变内容。不同条目可以合并，单条修订链只能沿共同历史前进。两端分别更正 sudo 和 su 可以合并。若同字段改成不同值、同条记忆出现分支或本地异常缺少已备份资料，自动同步返回 `webdav_sync_conflict`。先下载保留云端备份、创建本机快照，再核对两端差异，选择手动恢复或手动上传。恢复后重新读取绑定及修订号；旧会话不能继续写入。自动应用远端条目前有 `pre-context-sync` 回退快照，完整云端恢复前有 `pre-cloud-restore`。本机快照和备份目录可能含有明文运维笔记，请勿共享整个配置目录。
-
-支持强 ETag 的服务使用条件写入；远端未变且本地摘要相同时可用 304 跳过传输。没有强 ETag 时在写入前再次比对远端密文，仍有检查到写入之间的竞争窗口。桌面端上传后回读核验密文，核验失败不会更新同步基线。CLI 使用独立的分版本协议，不与桌面端单文件混用。
-
-### 桌面端加密上传
-
-桌面端 **WebDAV Sync** 页面需要单独设置“同步加密密码”；它与 WebDAV 登录密码用途不同。该密码自动存入加密凭据库，配置读取只返回“已配置”状态，不回传密码。保存成功后输入框清空，之后留空保存会保留已有密码。保管好同步加密密码，解密已上传备份仍需要它。
-
-没有同步密码的旧启用配置不会继续上传明文。凭据库未解锁或同步密码不可读取时，也会在收集文件和发起网络请求前拒绝上传。连接测试只验证 WebDAV 可访问性，不代表已具备上传所需的加密密码。
-### 换了机器之后：为什么密码都不见了
-
-`secrets.enc` **有意不进同步**，旧式引用在新机上可能需要重新录入凭据。带版本标记的引用如果与本地凭据库不匹配，恢复会按既有校验规则拒绝。对于旧式引用，`hosts.json` 里的密码字段还是 `$agent2ssh-secret$` 引用，但本机没有能解开它的库，于是每台密码型主机都提示需要重新输入密码，`ssh_exec` 直接失败。
-
-这不是数据丢失，也不是同步坏了：
-
-- **同步过去的只有引用**，`hosts.json` 里没有明文可丢；
-- **库本身没有走网络**，所以远端备份里根本没有它，无从"漏同步"；
-- **密钥型、agent 型主机不受影响**，它们的认证材料在 `keys/` 或 agent 里，本来就不经过 `secrets.enc`。
-
-新机器上可在主机编辑表单重新填写密码。仅复制 `secrets.enc` 无法恢复自动生成密钥的凭据库，还需能访问同一把系统密钥或对应的私有密钥文件。旧主密码库可用原主密码在新机上恢复。WebDAV 不同步这些本机密钥。
-
-桌面把白名单文件封装为一个 JSON 快照，再用 Argon2id 派生密钥和 AES-256-GCM 加密，作为 `application/octet-stream` 上传到配置的远端文件路径。默认路径仍为 `agent2ssh/agent2ssh-sync.json`，文件后缀不代表内容是明文 JSON。这个单文件备份格式不能作为下述 CLI/daemon 版本化同步的 `sync_version.json` 使用。自动上传同样经过上述密码和加密检查。
-
-桌面同步面板提供“下载备份”和“从云端恢复”：先保存远端地址及同步加密密码，无需开启自动上传。下载会验证备份后将原始密文保存到选定的本地位置；取消保存对话框不会下载。恢复确认后会重新获取云端备份，完整解密并校验版本、时间戳、文件白名单、重复路径、字节数和 JSON/TOML 格式，上传和下载统一限制为 20 MiB（包括加密封装），超限上传在联系 WebDAV 前拒绝，避免产生无法下载恢复的备份。错误密码、篡改、非法文件或下载失败均不会修改现有配置。
-
-恢复前会自动创建 `pre-cloud-restore` 快照，恢复后界面显示撤销快照 ID，可在“配置快照”面板恢复之前的状态。恢复精确替换可移植配置集合，移除备份中不存在的白名单文件及失效的 `sync_version.json`；私钥、凭据库、信任记录、daemon token 和同步连接设置保留。写入中途失败会尝试回滚，若回滚也失败，错误中会保留恢复快照 ID。恢复后立即刷新主机、分组和代理列表，偏好设置需重启应用生效。桌面上传、下载和恢复串行执行，避免与自动上传重叠。
-
-需要恢复备份内容时，先自行从 WebDAV 下载上述密文文件，再用上传时保存的独立同步加密密码在本地解密：
-
-```text
-agent2ssh webdav decrypt <input> <output> [--sync-password-env VAR]
-```
-
-`<input>` 是已下载的密文文件，`<output>` 是解密后的原始 JSON 快照。命令默认从 `AGENT2SSH_SYNC_PASSWORD` 环境变量读取同步加密密码，也可以用 `--sync-password-env VAR` 指定其他变量名；请将保存的同步密码提供给该变量。输出文件必须尚不存在，命令会拒绝覆盖已有文件。整个解密过程离线运行，不访问 WebDAV，也不会把快照应用到当前配置。
+写入优先验证 HTTP 条件请求。对忽略这些条件的服务，客户端会在临时对象验证独占锁、令牌写入和解锁后的令牌失效。两种能力都无法证实时停止写入。
 
 ### CLI WebDAV V2 数据集
 
 `agent2ssh webdav v2` 使用所选 daemon 的数据集。默认选本机，`--daemon <alias>` 选择已登记的服务。V2 命令要求服务在线、提供 `webdav.dataset.v2` 能力并接受当前实例的管理员授权。选中的服务离线、拒绝访问或不支持 V2 时，命令直接返回错误。配置保存与口令轮换在服务设备的回环地址执行。
 
-首次配置时，先让 daemon 的凭据库可写，再通过环境变量提供同步口令。需要 WebDAV 登录时，增加 `--username USER --password-env VAR`。该设置和 `webdav.toml` 中的旧版本化同步配置分别保存。`config` 显示目标及口令是否已配置。保存目标不会开启定时同步。
+首次配置时，先让 daemon 的凭据库可写，再通过环境变量提供同步口令。需要 WebDAV 登录时，增加 `--username USER --password-env VAR`。`config` 显示目标及口令是否已配置。保存目标不会开启定时同步。
 
 ```bash
 agent2ssh webdav v2 configure --url https://dav.example.com/agent2ssh/ \
@@ -1398,67 +1352,11 @@ agent2ssh webdav v2 restore --download-id "$DOWNLOAD_ID" --json > restore-plan.j
 
 历史恢复默认为合并。`--replace-scope --scope connection,memory` 会预览指定范围内的替换，需单独审核删除和冲突决定。提交 `restore-plan.json` 时使用上面的 `apply` 流程和新的请求号。`undo --request-id "$RESTORE_REQUEST_ID"` 在符合条件时撤销这笔本地应用。撤销的回应丢失时，可带原请求号再次执行 `undo` 查询回执。云端头的更改需要另行规划提交。
 
-**旧档迁移**。V2 可以从已有的桌面 V1 下载记录 `download legacy-desktop "$LEGACY_DOWNLOAD_ID"`，或从所选 daemon 已配置的 V1 CLI 地址 `download legacy-cli --url "$LEGACY_CLI_URL"` 读取完整旧版本。桌面原库可用时，可显式指定 `--use-paired-source` 及可选 `--accounts-file`（账户关联 JSON）。缺少原始认证材料时，下载或恢复结果会报告待补项。后续同样使用下载返回的 `download_id` 预览并应用。
+本机历史可通过 `GET /webdav/v2/local-backups` 查看，在原目标使用返回的 `download_id` 预览恢复。
 
 **换口令**。用新请求号运行 `rotate --request-id "$REQUEST_ID" --new-sync-password-env NEW_WEBDAV_SYNC_PASSPHRASE`。回执不确定时，用同一个请求号再次运行 `rotate`，省略 `--new-sync-password-env`。已能读取当前云端头的设备通过 `rotate` 变更口令。其他设备的旧口令读不出轮换后的云端头时，可以在服务设备的 CLI 上用 `configure` 重新接入，沿用原 URL、用户名和远端头路径，并用 `--sync-password-env` 提供新口令。daemon 会用新口令验证当前头并核对数据集身份。
 
 真实 CLI 联测使用两套独立临时凭据库和回环 WebDAV。先构建 G4 的 `agent2ssh` 和 `agent2ssh-daemon`，再用 Python 3.11 或更新版本运行 `scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug`。CLI 和 daemon 分开构建时，用 `--cli <path>` 指定 CLI。
-
-### CLI/daemon V1 版本化同步配置
-
-可以使用环境变量：
-
-```bash
-export AGENT2SSH_WEBDAV_URL="https://dav.example.com/agent2ssh"
-export AGENT2SSH_WEBDAV_USERNAME="alice"
-export AGENT2SSH_WEBDAV_PASSWORD="app-password"
-export AGENT2SSH_SYNC_PASSWORD="separate-backup-password"
-```
-
-也可以写入 `~/.agent2ssh/webdav.toml`：
-
-```toml
-url = "https://dav.example.com/agent2ssh"
-username = "alice"
-password_env = "AGENT2SSH_WEBDAV_PASSWORD"
-sync_password_env = "AGENT2SSH_SYNC_PASSWORD"
-```
-
-CLI 在发布版本标记前会逐个回读加密对象，确认密文完整。发现短写时保留上一个版本标记。
-
-CLI/daemon 从自己的选项、环境变量或 `webdav.toml` 读取同步密码，不自动读取桌面保存的同步密码。上传必须配置同步密码，每个文件分别加密；拉取加密版本时必须提供对应密码。
-
-### CLI 命令
-
-```bash
-# 上传本地可同步配置。成功后远端 sync_version.json 的 global_version +1。
-agent2ssh webdav legacy push
-
-# 拉取远端版本。拉取前会先创建本地备份。
-agent2ssh webdav legacy pull
-
-# 查看本地和远端的全局版本标记。
-agent2ssh webdav legacy status
-
-# 检查过 status 后，显式接受覆盖已分叉的一侧。
-agent2ssh webdav legacy push --force
-agent2ssh webdav legacy pull --force
-```
-
-既有 `webdav push`、`webdav pull`、`webdav status` 和 `webdav decrypt` 继续作为 V1 命令使用。`webdav legacy decrypt` 同样支持离线解密 V1 文件，V2 包使用 V2 下载与恢复流程。CLI 的 V1 命令直接操作客户端自己的配置。指定其他 daemon 别名会返回错误。
-
-三个同步命令都支持 `--url`、`--username`、`--password`、`--password-env`、`--sync-password`、`--sync-password-env`、`--config` 和 `--json`；`push`/`pull` 还支持显式冲突覆盖 `--force`。
-
-### CLI/daemon 备份与版本标记
-
-- 每次 `push` 或 `pull` 前都会在 `~/.agent2ssh/backups/sync-<timestamp>-<id>/` 创建本地版本备份。
-- 同步状态使用稳定的 portable-config SHA-256 摘要区分 `in_sync`、`local_ahead`、`remote_ahead`、`diverged` 和 `unknown`；摘要只包含排序后的路径与文件哈希，不受时间、方向和 sync id 影响。
-- schema v2 `push` 会把文件上传到按 `sync_id` 命名的不可变 `versions/` 对象，最后用 WebDAV ETag 条件写入 `sync_version.json`。远端并发变化会中止 marker 提交，不会让当前版本指向混合文件。
-- `pull` 会先把完整远端版本下载到内存并校验每个文件的 SHA-256，再创建本地备份并原子替换文件，避免校验失败留下半应用状态。
-- 默认拒绝覆盖 `diverged` 或较新的一侧；只有用户检查 `status` 后显式传入 `--force` 才允许覆盖。
-- `pull` 兼容旧版本远端 manifest 中的 `known_hosts.json`、`secrets.enc`、`snippets.json`、`approval_policies.toml`，但会跳过它们，不覆盖本机数据。
-- schema v2 中缺少白名单里的可同步文件表示删除；不在白名单的本机文件不受影响。
-- daemon 的 `GET /webdav/status` 返回相同的版本、摘要、冲突状态和 metadata 警告字段。
 
 ### 本地配置快照与模板恢复
 
@@ -1584,7 +1482,7 @@ tar -czf agent2ssh-config.tar.gz \
   ~/.agent2ssh/keys/
 ```
 
-这份清单**不等于** WebDAV 同步的 `webdav_sync::SYNCABLE_FILES`：后者刻意不含凭据
+这份清单**不等于** 本地快照的 `webdav_sync::SYNCABLE_FILES`：后者刻意不含凭据
 （`daemon_tokens.toml`、`secrets.enc`、`keys/`），也不含 `environments.toml` 与
 `approval_policies.toml`——前者是执行前的信任边界，后者是「谁能批准什么」。反过来，本清单刻意
 **不含** `known_hosts.json`（换机器应当重新信任，而不是继承）与 `execution_gate.json`
@@ -1594,7 +1492,7 @@ tar -czf agent2ssh-config.tar.gz \
 `.toml`，不存在才用 `.json`），所以上面只列了前者：**只用 `policy.json` 的机器要把它补进 tar 命令**，
 否则策略文件根本不会被带走，而使用者会以为备过——恢复后策略为空，等于静默放宽。同一目录下的
 `redact_rules.json`、`highlight_rules.json`、`copy_redact_rules.json`（你编辑过的脱敏/高亮/复制规则）、
-`ssh_algos.json`、`telemetry.toml`、`webdav.toml`、`snippets.json` 也都是配置，只是**只在对应功能
+`ssh_algos.json`、`telemetry.toml`、`snippets.json` 也都是配置，只是**只在对应功能
 用过之后才存在**，所以没有放进上面那条命令；改过就先确认文件在，再加进去。
 
 ### 迁移到新机器
@@ -1719,9 +1617,6 @@ shasum -a 256 -c <checksum> team-config.json
 | `AGENT2SSH_MASTER_PASSWORD` | 全部 | 无 | 兼容旧主密码库和已有脚本。首次写入时若显式设置，仍用该密码派生密钥。普通使用无需设置。 |
 | `AGENT2SSH_AUTO_UNLOCK` | 全部 | 启用 | 设为 `0`、`false` 或 `no` 进入兼容模式，停用自动建库和密钥的自动保存、读取。使用自动生成密钥的库时请保持默认值。 |
 | `AGENT2SSH_SECRETS_BACKEND` | 全部 | 生产 `encrypted`，测试 `memory` | 凭据库后端：`encrypted` 用真实加密库，`memory` 用进程内内存库（仅测试/无界面隔离用，重启即丢）。一般无需设置。 |
-| `AGENT2SSH_WEBDAV_URL` | CLI | 无 | WebDAV 同步 collection URL。也可写入 `webdav.toml` 或用 `agent2ssh webdav * --url` 传入。 |
-| `AGENT2SSH_WEBDAV_USERNAME` | CLI | 无 | WebDAV Basic Auth 用户名。 |
-| `AGENT2SSH_WEBDAV_PASSWORD` | CLI | 无 | WebDAV Basic Auth 密码。也可在 `webdav.toml` 中用 `password_env` 指向自定义环境变量。 |
 | `AGENT2SSH_SYNC_PASSWORD` | CLI / daemon 版本化同步 | 无 | 同步文件的 AES-256-GCM 加密密码，密钥由 Argon2id 派生；上传必须提供，拉取加密备份需使用相同密码。可用 `sync_password_env` 指向自定义变量；桌面上传改用凭据库里的独立同步密码。 |
 | `AGENT2SSH_CONTAINER_RUNTIME` | CLI / 桌面 | 自动探测 | 固定容器发现使用的本地运行时：`docker`、`wslc`（Windows 的 WSL 容器 CLI）或 `apple`（Apple container）。不设时按 `docker → wslc → apple` 取第一个已安装的运行时，未安装的自动跳过；桌面端的容器面板与 e2e 脚本共用这一条选择逻辑。 |
 

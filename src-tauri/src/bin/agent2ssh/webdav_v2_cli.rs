@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use reqwest::{Method, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, io::BufReader, path::PathBuf, time::Duration};
+use std::{io::BufReader, path::PathBuf, time::Duration};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -103,21 +103,6 @@ enum DownloadSource {
     Backup {
         #[arg(value_parser = parse_id::<BackupId>)]
         id: BackupId,
-    },
-    /// Migrate an already verified V1 desktop download on the selected daemon
-    LegacyDesktop {
-        id: String,
-        /// Read credential material from the original paired local vault
-        #[arg(long)]
-        use_paired_source: bool,
-        /// JSON mapping of legacy accounts to local accounts, with no secret values
-        #[arg(long, requires = "use_paired_source")]
-        accounts_file: Option<PathBuf>,
-    },
-    /// Migrate a versioned V1 CLI backup from the daemon's saved CLI WebDAV URL
-    LegacyCli {
-        #[arg(long)]
-        url: String,
     },
 }
 
@@ -540,17 +525,6 @@ impl Client {
         let mut request = json!({"expected_target": expected_target});
         match source {
             DownloadSource::Backup { id } => request["backup_id"] = json!(id),
-            DownloadSource::LegacyDesktop {
-                id,
-                use_paired_source,
-                accounts_file,
-            } => {
-                let accounts: BTreeMap<String, String> = read_optional_json(accounts_file)?;
-                request["legacy_download_id"] = json!(id);
-                request["use_paired_source"] = json!(use_paired_source);
-                request["accounts"] = json!(accounts);
-            }
-            DownloadSource::LegacyCli { url } => request["legacy_cli_url"] = json!(url),
         }
         self.send(Method::POST, "/download", Some(&request), None)
             .await

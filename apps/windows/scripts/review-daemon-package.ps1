@@ -130,7 +130,7 @@ try {
     $health = Invoke-RestMethod "http://$($dA.Addr)/health" -NoProxy -TimeoutSec 3
     $caps = @($health.capabilities)
     Log "U1/U5 daemon pid=$($health.pid) version=$($health.version) caps=$($caps.Count)"
-    foreach ($cap in 'webhook.test', 'webhook.status', 'webdav.expected_target') {
+    foreach ($cap in 'webhook.test', 'webhook.status', 'webdav.dataset.v2') {
         if ($caps -notcontains $cap) { throw "packaged daemon missing capability $cap" }
     }
     $webhookPort = Get-FreePort

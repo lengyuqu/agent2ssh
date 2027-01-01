@@ -67,28 +67,27 @@ class Matrix(unittest.TestCase):
     def secret(self, name):
         return self.secrets.remember(name, uuid4().hex)
 
-    def helper(self, name, old=False):
-        directory = self.legacy_helpers if old else self.helpers
+    def helper(self, name):
+        directory = self.helpers
         return directory / (name + (".exe" if os.name == "nt" else ""))
 
     def start(self, service):
         with patch("live.child_env", return_value=isolated(service.directory, service.port)):
             service.start()
 
-    def device(self, name, *, path=HEAD, old=False):
+    def device(self, name, *, path=HEAD):
         parent = self.root / name
         parent.mkdir(mode=0o700)
-        service = live.Service(self.helper("agent2ssh-daemon", old), parent / "config")
+        service = live.Service(self.helper("agent2ssh-daemon"), parent / "config")
         service.name = name
         self.addCleanup(service.stop)
         self.dev.append(service)
         self.start(service)
-        self.assertEqual("webdav.dataset.v2" in service.health["capabilities"], not old)
+        self.assertIn("webdav.dataset.v2",service.health["capabilities"])
         self.assertFalse((service.directory / "secrets.enc").exists())
         self.masters[service] = self.secret(f"{name} master password")
         self.call(service, "/secrets/unlock", {"intent": "initialize", "password": self.masters[service]})
-        if not old:
-            self.configure(service, path)
+        self.configure(service, path)
         return service
 
     def reconnect(self, service):
@@ -722,71 +721,12 @@ class Matrix(unittest.TestCase):
         self.no_write_round(a)
         self.report(concurrent_submissions=2, target_switch_rejected=True, stale_edit_rejected=True)
 
-    def cli(self, service, *args, old=False, **env):
-        result = subprocess.run([self.helper("agent2ssh", old), *args],
+    def cli(self, service, *args, **env):
+        result = subprocess.run([self.helper("agent2ssh"), *args],
                                 env=isolated(service.directory, service.port, **env), capture_output=True, timeout=45)
         self.secrets.check("CLI stdout", result.stdout)
         self.secrets.check("CLI stderr", result.stderr)
         return result
-
-    def legacy_target(self, service, *, path="/legacy/desktop.a2s", password=None):
-        target = {"enabled": True, "url": self.dav.url.rstrip("/"), "remote_path": path[1:], "username": ""}
-        self.call(service, "/webdav/config", {**target, "sync_password": password or self.password}, method="PUT")
-        return target
-
-    def test_t04_t13_legacy_desktop_and_cli_file_set(self):
-        old = self.device("legacy", old=True)
-        new = self.device("v2")
-        self.v2(old, "config", expected=404)
-        self.put(old, HOST, password=self.secret("legacy tagged login"))
-        self.profile(old, su="available")
-        memo = self.memo(old, "legacy history")
-        target = self.legacy_target(old)
-        same_target = self.legacy_target(new)
-        self.call(old, "/webdav/push", {"expected_target": target})
-        frozen_desktop = self.dav.fingerprint("/legacy/desktop.a2s")
-        desktop = self.call(new, "/webdav/pull", {"expected_target": same_target})
-        record = self.v2(new, "download", {"expected_target": self.targets[new], "legacy_download_id": desktop["id"]})
-        self.assertEqual(record["needs_credentials"], 1)
-        before = snapshot(new.directory, BUSINESS)
-        plan = self.plan(new, "restore_merge", download_id=record["download_id"])
-        self.assertEqual(snapshot(new.directory, BUSINESS), before)
-        self.apply(new, plan, status="partial", verified=False)
-        self.assertFalse(self.file_hosts(new)[HOST].get("password"))
-        self.assertEqual(self.memory(new, memo)["body"], "legacy history")
-        self.assertEqual(self.info(new)["profile"]["su"], "available")
-        self.assertEqual(self.dav.fingerprint("/legacy/desktop.a2s"), frozen_desktop)
-
-        archive_url = self.dav.url + "legacy-cli"
-        result = self.cli(old, "webdav", "push", "--url", archive_url, "--json", old=True,
-                          AGENT2SSH_SYNC_PASSWORD=self.password)
-        self.assertEqual(result.returncode, 0)
-        marker_path = "/legacy-cli/sync_version.json"
-        frozen_marker = self.dav.fingerprint(marker_path)
-        marker = json.loads(self.dav.objects[marker_path][1])
-        self.assertGreater(len(marker["files"]), 1)
-        path = "/legacy-cli/" + (marker.get("object_prefix") or "files/") + "hosts.json"
-        self.assertIn(path, self.dav.objects.keys())
-        holder = self.device("v2-cli")
-        config = f'url = "{archive_url}"\nsync_password = "{self.password}"\n'
-        live.private_text(holder.directory / "webdav.toml", config)
-        req = {"expected_target": self.targets[holder], "legacy_cli_url": archive_url}
-        self.dav.read_errors[path] = 404
-        self.v2(holder, "download", req, expected=409, code="remote_missing")
-        self.assertFalse(self.file_hosts(holder))
-        self.dav.read_errors.clear()
-        live.private_text(holder.directory / "webdav.toml", config.replace(self.password, self.secret("wrong CLI password")))
-        self.v2(holder, "download", req, expected=(400, 412), code="authentication_failed")
-        self.assertFalse(self.file_hosts(holder))
-        live.private_text(holder.directory / "webdav.toml", config)
-        record = self.v2(holder, "download", req)
-        self.assertEqual(record["needs_credentials"], 1)
-        self.apply(holder, self.plan(holder, "restore_merge", download_id=record["download_id"]), status="partial", verified=False)
-        self.assertEqual(self.memory(holder, memo)["body"], "legacy history")
-        self.assertEqual(self.dav.fingerprint(marker_path), frozen_marker)
-        self.assertEqual(self.head_counts(), (0, 0))
-        self.report(legacy_formats=2, missing_cli_member_refused=True, wrong_cli_password_refused=True,
-                    original_desktop_and_marker_retained=True)
 
     def test_t13_t14_credentials_out_of_scope_redaction_and_limits(self):
         a, b = self.device("a"), self.device("b")
@@ -824,9 +764,8 @@ class Matrix(unittest.TestCase):
         self.dav.replace(HEAD, original)
         data = self.root / "dataset.a2ssh-v2"
         data.write_bytes(original)
-        old = self.device("old", old=True)
         output = self.root / "old-decrypted.json"
-        result = self.cli(old, "webdav", "decrypt", str(data), str(output), old=True,
+        result = self.cli(a, "webdav", "decrypt", str(data), str(output),
                           AGENT2SSH_SYNC_PASSWORD=self.password)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(output.exists())
@@ -882,19 +821,15 @@ class Matrix(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helpers", required=True, type=Path, help="candidate daemon, CLI and MCP binaries")
-    parser.add_argument("--legacy-helpers", required=True, type=Path, help="pre-V2 daemon and CLI binaries")
     parser.add_argument("--case", action="append", default=[], help="run tests whose names contain this string")
     args = parser.parse_args()
     Matrix.helpers = args.helpers.resolve()
-    Matrix.legacy_helpers = args.legacy_helpers.resolve()
-    identity = {"candidate": {}, "legacy": {}}
-    for old, name, members in ((False, "candidate", ("agent2ssh", "agent2ssh-daemon", "agent2ssh-mcp")),
-                               (True, "legacy", ("agent2ssh", "agent2ssh-daemon"))):
-        for member in members:
-            binary = Matrix().helper(member, old)
-            if not binary.is_file():
-                parser.error(f"missing {name} helper {binary}")
-            identity[name][member] = sha256(binary.read_bytes()).hexdigest()
+    identity = {"candidate": {}}
+    for member in ("agent2ssh", "agent2ssh-daemon", "agent2ssh-mcp"):
+        binary = Matrix().helper(member)
+        if not binary.is_file():
+            parser.error(f"missing helper {binary}")
+        identity["candidate"][member] = sha256(binary.read_bytes()).hexdigest()
     emit(helpers=identity)
     names = unittest.defaultTestLoader.getTestCaseNames(Matrix)
     selected = [name for name in names if not args.case or any(part in name for part in args.case)]

@@ -1406,7 +1406,6 @@
 "当前 %@ pt。切换后立即重新计算终端网格并通过现有连接通知远端调整 PTY 大小；不会重连 SSH、不会重建 PTY、不会清除回滚历史或终止正在运行的命令。录制回放同步使用该字号。" = "Current size: %@ pt. Changing the font size immediately recalculates the terminal grid and tells the remote host to resize the PTY over the existing connection. This won’t reconnect SSH, recreate the PTY, clear scrollback, or stop running commands. Recording playback uses the same font size.";
 "当前 daemon 不提供终端文件管理" = "This daemon doesn’t support file management in the terminal";
 "当前 daemon 不支持 SSH 算法偏好。" = "This daemon doesn’t support SSH algorithm preferences.";
-"当前 daemon 不支持 WebDAV 同步（webdav.sync），WebDAV 设置已隐藏。更新 daemon 后可用，其他配置管理功能不受影响。" = "WebDAV settings are hidden because this daemon doesn’t support WebDAV sync (webdav.sync). Update the daemon to enable sync. Other configuration features are unaffected.";
 "当前 daemon 不支持 Webhook。" = "This daemon doesn’t support webhooks.";
 "当前 daemon 不支持%@（%@），该区块已隐藏。更新 daemon 后可用，其余配置管理功能不受影响。" = "This section is hidden because this daemon doesn’t support %@ (%@). Update the daemon to enable it. Other configuration features are unaffected.";
 "当前 daemon 不支持写入主机" = "This daemon can’t save hosts";
@@ -5977,7 +5976,6 @@
 "WebDAV 同步冲突。已保留两端数据，请先下载并核对远端备份。" = "WebDAV sync conflict. Both copies were kept. Download and review the remote backup first.";
 
 /* WebDAV V2 */
-"WebDAV 同步模式" = "WebDAV sync mode";
 "一端删除，另一端修改" = "Deleted on one side and edited on the other";
 "云端有待接收变更" = "Cloud changes ready to receive";
 "使用云端" = "Use cloud version";
@@ -6004,7 +6002,6 @@
 "操作已取消" = "Operation cancelled";
 "操作已暂停" = "Operation paused";
 "无变更" = "No changes";
-"旧版备份（V1）" = "Legacy backup (V1)";
 "有冲突待处理" = "Conflicts to resolve";
 "有凭据待补录" = "Credentials to supply";
 "服务不支持所需操作" = "Service does not support the required operation";
@@ -6027,8 +6024,6 @@
 "WebDAV V2 操作未完成（%@）。" = "WebDAV V2 operation did not complete (%@).";
 "WebDAV 服务不支持条件写入。无法提交同步变更。" = "The WebDAV server does not support conditional writes. Sync changes cannot be applied.";
 "丢弃修改" = "Discard changes";
-"从 V1 备份导入" = "Import from V1 backup";
-"先在「旧版备份（V1）」下载并验证桌面备份，或填写该服务保存的旧版 CLI WebDAV URL。" = "Download and verify a desktop backup in Legacy backup (V1), or enter the legacy CLI WebDAV URL saved by this service.";
 "关联对象：%@" = "Related objects: %@";
 "关闭自动同步" = "Turn off automatic sync";
 "冲突 %@ · 凭据待补录 %@ · 待确认 %@" = "%@ conflicts · %@ credentials to supply · %@ to confirm";
@@ -6053,8 +6048,6 @@
 "操作编号" = "Operation ID";
 "无法读取 WebDAV V2 服务。请检查服务连接后重试。" = "Could not read the WebDAV V2 service. Check the connection and try again.";
 "无法验证 WebDAV 登录或同步口令。" = "Could not verify the WebDAV login or sync passphrase.";
-"旧版 CLI WebDAV URL" = "Legacy CLI WebDAV URL";
-"旧版桌面备份下载 ID" = "Legacy desktop backup download ID";
 "有未保存的修改，自动同步已暂停。" = "Automatic sync is paused while there are unsaved changes.";
 "服务不支持此操作。读取备份历史失败时，可输入已知的备份 ID。" = "The service does not support this operation. If backup history is unavailable, enter a known backup ID.";
 "服务未找到这次操作。请重新预览后再提交。" = "The service found no record of this operation. Preview the changes again before submitting.";
@@ -6069,11 +6062,8 @@
 "自动检查完成。仍有项目待处理。" = "Automatic check complete. Some items need attention.";
 "自动检查完成，无变更。" = "Automatic check complete. No changes.";
 "范围：%@" = "Scope: %@";
-"请先在「旧版备份（V1）」关闭本机自动备份，然后预览 V2 同步。" = "Turn off automatic backup in Legacy backup (V1), then preview V2 sync.";
 "请在该服务的连接编辑或凭据库中补录材料，再重新预览。" = "Supply the missing credentials in the connection editor or this service's credential store, then preview again.";
 "读取备份历史" = "Load backup history";
-"读取旧版 CLI 备份" = "Load legacy CLI backup";
-"读取旧版桌面备份" = "Load legacy desktop backup";
 "预览合并恢复…" = "Preview merge restore…";
 "预览同步…" = "Preview sync…";
 "预览已过期或数据已变化。请重新预览并选择。" = "The preview expired or its data changed. Preview and choose again.";

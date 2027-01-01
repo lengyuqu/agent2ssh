@@ -51,7 +51,7 @@ describe("module registry", () => {
         modules: ["terminal", "resident-sessions", "execute", "tunnels", "files-sessions"],
       },
       { title: "Fleet", modules: ["hosts", "topology", "containers", "proxies", "keys"] },
-      { title: "System", modules: ["mcp-agents", "sync", "config"] },
+      { title: "System", modules: ["mcp-agents", "config"] },
       { title: "", modules: ["help"], pinBottom: true },
     ]);
     expect(zh["Review"]).toBe("审查与态势");

@@ -301,12 +301,8 @@ async fn cli_webdav_help_exits_zero() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("push"), "webdav help should mention push");
-    assert!(stdout.contains("pull"), "webdav help should mention pull");
-    assert!(
-        stdout.contains("status"),
-        "webdav help should mention status"
-    );
+    assert!(stdout.contains("v2"));
+    assert!(!stdout.contains("legacy"));
 }
 
 #[tokio::test]

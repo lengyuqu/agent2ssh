@@ -21,7 +21,6 @@ pub mod host_suggestions;
 pub mod daemon_activity;
 pub mod daemon_control;
 pub mod daemon_identity;
-pub mod desktop_sync;
 pub mod desktop_webdav;
 pub mod diagnostics;
 pub mod embedded_ssh;
@@ -200,10 +199,8 @@ pub use telemetry::{
 };
 pub use types::*;
 pub use webdav_sync::{
-    collect_sync_files, create_sync_backup, current_portable_config_digest, load_local_sync_marker,
-    portable_config_digest, sync_marker_digest, webdav_pull, webdav_push, webdav_status,
-    RemoteObject, RemoteWriteCondition, SyncRemote, SyncState, WebDavSyncFile, WebDavSyncMarker,
-    WebDavSyncOptions, WebDavSyncResult, WebDavSyncStatus, SYNCABLE_FILES,
+    collect_sync_files, create_sync_backup, current_portable_config_digest, portable_config_digest,
+    WebDavSyncFile, SYNCABLE_FILES,
 };
 
 pub use app_state::{

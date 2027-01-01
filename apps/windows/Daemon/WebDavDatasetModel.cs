@@ -113,8 +113,7 @@ internal sealed record DatasetStatus([property: JsonRequired] string State, Data
     internal string Display => $"{DatasetModel.Health(State)} · {DatasetModel.Effect(SyncEffect)}\n{Remaining.Display}" +
         (Error == null ? "" : "\n" + DatasetModel.Problem(Error));
 }
-internal sealed record DatasetDownloadRequest(DatasetTarget ExpectedTarget, Guid? BackupId = null,
-    string? LegacyDownloadId = null, string? LegacyCliUrl = null);
+internal sealed record DatasetDownloadRequest(DatasetTarget ExpectedTarget, Guid? BackupId);
 internal sealed record DatasetDownload(Guid DownloadId, Guid DatasetId, int Objects, int NeedsCredentials);
 internal sealed record DatasetBackup(Guid BackupId, DateTimeOffset CreatedAt, Guid? CommitId);
 internal sealed record DatasetLocalVersion(Guid DownloadId, DateTimeOffset CreatedAt, string[] Scope, int Objects, int Connections)

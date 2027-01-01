@@ -168,7 +168,7 @@ allowed hosts/tags 过滤。修改 gate、主机、策略、脱敏/高亮、算�
 | POST | `/webhook/test` | 发送一次按修订确认的合成测试投递（`webhook.test`） |
 | GET | `/webhook/status` | 查询最近测试与真实业务投递结果（`webhook.status`） |
 | GET | `/events/stream` | SSE 实时事件流 |
-| GET | `/webdav/status` | 查看版本化便携配置同步状态 |
+| GET | `/webdav/v2/status` | 查看已绑定实例的多端同步状态 |
 | GET | `/ssh-sync/diff` | 与 `~/.ssh/config` 对比 |
 | POST | `/ssh-sync/export` | 导出到 SSH 配置文件 |
 | POST | `/shutdown` | 停止 daemon |

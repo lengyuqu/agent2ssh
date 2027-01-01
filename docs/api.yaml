@@ -342,14 +342,10 @@ components:
     WebDavDatasetDownloadRequest:
       type: object
       additionalProperties: false
-      required: [expected_target]
+      required: [expected_target, backup_id]
       properties:
         expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
-        backup_id: { type: [string, 'null'], format: uuid }
-        legacy_download_id: { type: [string, 'null'] }
-        legacy_cli_url: { type: [string, 'null'], format: uri, description: Must equal the receiving daemon's saved versioned CLI WebDAV URL. }
-        accounts: { type: object, additionalProperties: { type: string }, description: Account associations for a paired legacy backup. }
-        use_paired_source: { type: boolean, default: false }
+        backup_id: { type: string, format: uuid }
     WebDavDatasetDownload:
       type: object
       required: [download_id, dataset_id, objects, needs_credentials]
@@ -1778,7 +1774,7 @@ components:
           $ref: "#/components/schemas/DaemonScope"
           description: >-
             Omitted entirely when no scope is configured — the key is absent,
-            not `null`. `WebDavSyncStatus` uses the opposite convention, so a
+            rather than null, so a
             reader checking for `scope === null` never sees it.
 
     ExecutionGateStatus:
@@ -2098,56 +2094,6 @@ components:
         is_regex:          { type: boolean, description: "Always true after migration: legacy plain-text rules were escaped." }
         is_case_sensitive: { type: boolean }
 
-    WebDavSyncFile:
-      type: object
-      required: [path, bytes, sha256]
-      properties:
-        path:   { type: string }
-        bytes:  { type: integer }
-        sha256: { type: string }
-
-    WebDavSyncMarker:
-      type: object
-      description: One side's sync marker. `digest` and `object_prefix` are the only keys an older marker may omit.
-      required: [schema_version, global_version, sync_id, updated_at, app_version, direction, files]
-      properties:
-        schema_version: { type: integer }
-        global_version: { type: integer }
-        sync_id:        { type: string }
-        updated_at:     { type: string, description: "RFC 3339." }
-        app_version:    { type: string }
-        direction:      { type: string }
-        files:          { type: array, items: { $ref: "#/components/schemas/WebDavSyncFile" } }
-        digest:         { type: string, description: "Stable digest of the configuration `files` describes. Older markers omit it; their digest is derived from the manifest on read." }
-        object_prefix:  { type: string, description: "Prefix for the immutable version objects. Schema v1 omitted it and used the mutable `files/` directory." }
-
-    WebDavSyncStatus:
-      type: object
-      description: >
-        Every key is always present — the optional ones are sent as `null`
-        rather than omitted, so a client never has to distinguish "absent" from
-        "unknown". This is the `webdav_sync` struct the daemon serializes, not
-        the desktop-only `WebDavSyncStatus` in `tauri_commands.rs`, which has
-        different fields and camelCase names. Every key here is always
-        present and `null` means unknown; `DaemonInfo.scope` is the opposite
-        convention (absent when unset), so do not "unify" the two.
-      required: [local, remote, state, local_digest, remote_digest, base_digest, summary, metadata_error]
-      properties:
-        local:
-          $ref: "#/components/schemas/WebDavSyncMarker"
-          description: "`null` until this machine has written a marker."
-        remote:
-          $ref: "#/components/schemas/WebDavSyncMarker"
-          description: "`null` until the server has a marker, or when it could not be read — `metadata_error` says which."
-        state:
-          type: string
-          enum: [in_sync, local_ahead, remote_ahead, diverged, unknown]
-        local_digest:   { type: string, nullable: true }
-        remote_digest:  { type: string, nullable: true }
-        base_digest:    { type: string, nullable: true, description: "The last digest both sides agreed on; `null` before a first successful sync." }
-        summary:        { type: string }
-        metadata_error: { type: string, nullable: true }
-
     RiskDistribution:
       type: object
       required: [low, medium, high, blocked]
@@ -2354,114 +2300,6 @@ components:
           type: string
           description: "Id of the automatic pre-template snapshot; restore it to undo the applied template."
         rollback_snapshot: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
-
-    DesktopWebDavStatus:
-      type: object
-      required: [configured, enabled, last_action, last_success, last_message, last_sync_at, last_uploaded_bytes, last_remote_path, portable_digest, sync_state, sync_summary]
-      properties:
-        configured: { type: boolean }
-        enabled: { type: boolean }
-        last_action: { type: string, nullable: true }
-        last_success: { type: boolean, nullable: true }
-        last_message: { type: string, nullable: true }
-        last_sync_at: { type: string, format: date-time, nullable: true }
-        last_uploaded_bytes: { type: integer, nullable: true }
-        last_remote_path: { type: string, nullable: true }
-        portable_digest: { type: string, nullable: true }
-        sync_state: { type: string }
-        sync_summary: { type: string }
-        sync_effect:
-          type: string
-          enum: [unchanged, received, uploaded, merged]
-          description: Result of a successful desktop push. Received applies remote context without PUT. Merged also publishes the combined snapshot.
-
-    DesktopWebDavConfigView:
-      type: object
-      required: [enabled, configured, url, username, remote_path, password_configured, sync_password_configured, status]
-      properties:
-        enabled: { type: boolean }
-        configured: { type: boolean, description: "URL and remote path are non-empty." }
-        url: { type: string }
-        username: { type: string, nullable: true }
-        remote_path: { type: string }
-        password_configured: { type: boolean, description: "A WebDAV HTTP password exists in the credential vault (or legacy config). Never the secret itself." }
-        sync_password_configured: { type: boolean, description: "A desktop backup encryption password exists in the credential vault." }
-        status: { $ref: "#/components/schemas/DesktopWebDavStatus" }
-
-    DesktopWebDavUpdateRequest:
-      type: object
-      description: >-
-        Every field is optional. Absent fields keep the saved value. A blank or
-        omitted secret keeps the stored secret; sending `clear_password` or
-        `clear_sync_password` deletes it; sending a non-empty secret replaces
-        it. `username` set to an empty string clears the username. Credentials
-        are written to the credential vault, never to the returned body, config
-        file or logs; if the vault is locked and a credential write or delete
-        is needed the whole request fails with 409 and nothing is saved.
-      properties:
-        enabled: { type: boolean }
-        url: { type: string }
-        username: { type: string, nullable: true }
-        remote_path: { type: string }
-        password: { type: string, writeOnly: true, description: "Replacement WebDAV HTTP Basic Auth password; empty keeps." }
-        clear_password: { type: boolean }
-        sync_password: { type: string, writeOnly: true, description: "Replacement backup encryption password; empty keeps." }
-        clear_sync_password: { type: boolean }
-
-    DesktopWebDavPullResult:
-      type: object
-      required: [id, path, bytes, file_count, remote_path]
-      properties:
-        id: { type: string, description: "Download id accepted by POST /webdav/restore." }
-        comparison:
-          type: object
-          description: Difference from local data at download time. Omitted when local comparison is unavailable. No file contents or notes are included.
-          required: [local_only, remote_only, changed, profiles, memories]
-          properties:
-            local_only: { type: array, items: { type: string } }
-            remote_only: { type: array, items: { type: string } }
-            changed: { type: array, items: { type: string } }
-            profiles: { type: integer, minimum: 0 }
-            memories: { type: integer, minimum: 0 }
-        path: { type: string, description: "Absolute path of the saved encrypted backup under the config directory's webdav-downloads folder. Live config files are not modified." }
-        bytes: { type: integer }
-        file_count: { type: integer }
-        remote_path: { type: string }
-
-    DesktopWebDavTarget:
-      type: object
-      description: >-
-        Non-secret fields frozen at confirmation. Use the saved values exactly,
-        with an empty username when no account is configured.
-      required: [url, username, remote_path, enabled]
-      properties:
-        url: { type: string }
-        username: { type: string }
-        remote_path: { type: string }
-        enabled: { type: boolean }
-    DesktopWebDavRestoreRequest:
-      type: object
-      properties:
-        expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
-        download_id:
-          type: string
-          nullable: true
-          description: "Restore this previously pulled backup instead of fetching the remote one. Omit (or send no body) to fetch and restore the current remote backup."
-        downloadId:
-          type: string
-          description: "Alias of `download_id`."
-
-    DesktopWebDavRestoreResult:
-      type: object
-      required: [backup_id, file_count, source, download_id, remote_path]
-      properties:
-        backup_id:
-          type: string
-          description: "Automatic pre-restore snapshot id created before overwriting portable config; restore it via POST /config/snapshots/{id}/restore to undo."
-        file_count: { type: integer }
-        source: { type: string, enum: [remote, download] }
-        download_id: { type: string, nullable: true }
-        remote_path: { type: string }
 
     ContainerRuntimeInfo:
       type: object
@@ -3770,12 +3608,7 @@ paths:
                       `playbooks.run_expected` must not be treated as verifying previews.
                       `redact.clipboard` advertises `POST /redact/clipboard` (copy-specific rules).
                       `config.snapshots` and `config.templates` advertise local config snapshot
-                      management and built-in policy/limits templates. `webdav.sync` advertises
-                      the desktop encrypted-backup WebDAV routes under
-                      `/webdav/config|test|push|pull|restore` (distinct from the versioned
-                      `/webdav/status`). `webdav.expected_target` guarantees
-                      that push and restore compare the confirmed target with the
-                      same settings snapshot used for the operation.
+                      management and built-in policy/limits templates. `webdav.dataset.v2` advertises dataset synchronization and encrypted history.
                       `containers.discover` advertises
                       `GET /containers/runtimes` and `GET /containers`.
                       `webhook.test` advertises `POST /webhook/test`, an
@@ -7741,7 +7574,7 @@ paths:
         operation is proxied.
         With remote.workflow.service_settings and service_settings on the selected
         binding, the same methods as on the peer apply to config/snapshots, algo/prefs,
-        webdav/config and test/push/pull/restore, recordings/config and recordings,
+        recordings/config and recordings,
         webhook config/status/test, redact/rules and highlight/rules. Both scopes
         must be unrestricted. Except for snapshots and algorithms, use HTTPS or
         loopback. WebDAV actions require expected_target. Remote Webhook responses
@@ -13312,35 +13145,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
-  /webdav/status:
-    get:
-      summary: Inspect versioned portable-configuration sync state (CLI webdav.toml)
-      description: >-
-        Returns local and remote markers, stable SHA-256 digests, conflict
-        state, and metadata warnings from the versioned multi-file sync
-        configured by `webdav.toml` (the CLI sync format). It is **not** the
-        desktop encrypted-backup configuration/status in `webdav_sync.json`;
-        for that, use `GET /webdav/config`, which includes the desktop backup
-        status. WebDAV credentials are resolved from server-side configuration
-        and are never returned.
-      responses:
-        "200":
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WebDavSyncStatus" }
-
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-        "502":
-          description: The WebDAV endpoint could not be reached, or answered with an error.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
   /health-snapshot:
     get:
       summary: Read the last collected health snapshot
@@ -15020,8 +14824,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WebDavLocalHistory' }
+        "401":
+          description: Missing or invalid authentication.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         "403":
           description: Local administrator required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
     put:
       summary: Set per-target local retention and trim the oldest excess versions
       requestBody:
@@ -15043,10 +14855,40 @@ paths:
               schema: { $ref: '#/components/schemas/WebDavLocalHistory' }
         "400":
           description: Invalid retention limit or request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid authentication.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         "403":
           description: Local administrator required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         "409":
           description: Saved target or service instance changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+        "413":
+          description: Request body too large.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: The request requires application/json.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: Invalid JSON body.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /webdav/v2/backups:
     parameters:
@@ -15227,7 +15069,7 @@ paths:
       summary: Download and verify a historical WebDAV backup
       description: >-
         Requires the unrestricted admin token and the current daemon instance.
-        Choose exactly one of backup_id, legacy_download_id or legacy_cli_url. A legacy CLI URL must match the selected daemon's saved CLI WebDAV URL. Sources must be managed WebDAV backups. The returned download ID can be used to preview restore on the same service and target. The download does not apply data or advance synchronization state.
+        Supply the immutable backup_id. Sources must be managed WebDAV backups. The returned download ID can be used to preview restore on the same service and target. The download does not apply data or advance synchronization state.
       requestBody:
         required: true
         content:
@@ -15379,354 +15221,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-
-  /webdav/config:
-    get:
-      summary: Read desktop WebDAV backup configuration and status
-      description: >-
-        Requires the unrestricted admin token. Returns the desktop encrypted
-        backup configuration (`webdav_sync.json`): enabled flag, URL, username,
-        remote path, whether each password is configured, and the desktop
-        backup status. Secrets are never returned. This is the status for the
-        desktop format; `GET /webdav/status` remains the versioned CLI sync
-        status from `webdav.toml`.
-      responses:
-        "200":
-          description: Desktop WebDAV configuration and status.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavConfigView" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-    put:
-      summary: Update desktop WebDAV backup configuration
-      description: >-
-        Requires the unrestricted admin token. Updates non-secret fields and
-        the two write-only passwords with retain (absent or empty), explicit
-        clear (`clear_password` / `clear_sync_password`), or replace semantics.
-        Credentials are stored in the credential vault and never written to
-        the config file, the response or logs. If a credential write or delete
-        is needed while the vault is locked, the request returns 409 and
-        nothing is saved.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DesktopWebDavUpdateRequest" }
-      responses:
-        "200":
-          description: The saved configuration and current status.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavConfigView" }
-        "400":
-          description: Invalid URL, remote path, conflicting clear/replace flags, or enabled without a sync encryption password.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "409":
-          description: A credential change requires an unlocked credential vault. Nothing was saved; unlock the vault and retry.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "415":
-          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
-          content:
-            text/plain:
-              schema: { type: string }
-        "422":
-          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
-          content:
-            text/plain:
-              schema: { type: string }
-        "500":
-          description: Saving the desktop WebDAV configuration failed; credentials changed by this request were rolled back when possible.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-  /webdav/test:
-    post:
-      summary: Test the desktop WebDAV backup connection
-      description: >-
-        Requires the unrestricted admin token. Ensures the parent collections
-        exist and sends a PROPFIND to the saved configuration's parent
-        collection. Works even while `enabled` is false, matching the desktop
-        panel. Returns the updated status on success; a wrong password or
-        timeout is 502 and records a failed status.
-        Bound remote requests must include the target confirmed in the UI.
-        Legacy local clients may omit the request body.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
-      responses:
-        "200":
-          description: Connection test succeeded; status updated.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
-        "413":
-          description: The `axum::body::Bytes` extractor rejected the oversized request before dispatch.
-          content:
-            text/plain:
-              schema: { type: string }
-        "400":
-          description: Configuration is missing or invalid (for example no URL or bad remote path).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "409":
-          description: A configured credential exists in the vault but the vault is locked. Unlock it and retry.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "502":
-          description: The WebDAV endpoint refused authentication, timed out, or answered with an error.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-  /webdav/push:
-    post:
-      summary: Upload an encrypted desktop backup to WebDAV
-      description: >-
-        Requires the unrestricted admin token. Requires `enabled: true`, a sync
-        encryption password in the vault and the portable config files. Builds
-        the same encrypted JSON snapshot the desktop app uploads, PUTs it to
-        `remote_path` as `application/octet-stream`, and updates status.
-        Clients with `webdav.expected_target` send the confirmed destination.
-        The encrypted snapshot can carry host-context.v1.json with per-connection profiles
-        and memory histories. With webdav.host_context.v1 and sync_context=true, read and
-        compare the remote snapshot before writing. Merge compatible changes for the same
-        connection only. Ordinary configuration is never restored automatically.
-        An unchanged or download-only cycle returns last_action=sync without a PUT.
-        Legacy clients may omit the body. Malformed nonempty bodies return 400.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
-                sync_context:
-                  type: boolean
-                  default: false
-                  description: "Opt in to automatic reconciliation. Requires expected_target."
-      responses:
-        "200":
-          description: Upload verified or context synchronized. Status updated.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
-        "413":
-          description: >-
-            The handler reads `axum::body::Bytes`. Axum rejects an oversized
-            body before the handler runs.
-          content:
-            text/plain:
-              schema: { type: string }
-        "412":
-          description: >-
-            webdav_target_changed. Saved settings differ from expected_target.
-            No transfer or restore occurred. Reload and confirm again.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "400":
-          description: WebDAV is disabled, configuration is invalid, the sync encryption password is missing, or the backup exceeds the 20 MiB limit.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "409":
-          description: The vault is locked, or webdav_sync_conflict requires reconciliation of the local and remote copies.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "424":
-          description: "webdav_check_failed. Automatic preflight could not read the remote. No PUT was sent."
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "502":
-          description: The WebDAV upload failed (network error, timeout or non-2xx response).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-  /webdav/pull:
-    post:
-      summary: Download and validate the remote backup without restoring it
-      description: >-
-        Requires the unrestricted admin token. Downloads the encrypted desktop
-        backup from `remote_path`, decrypts and validates it with the sync
-        encryption password, and saves the encrypted bytes under the config
-        directory's `webdav-downloads/` folder as a download id. Live
-        configuration files are not modified; only `POST /webdav/restore`
-        applies a backup.
-        Bound remote requests must include the target confirmed in the UI.
-        Legacy local clients may omit the request body.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
-      responses:
-        "200":
-          description: The verified download and its local path.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavPullResult" }
-        "413":
-          description: The `axum::body::Bytes` extractor rejected the oversized request before dispatch.
-          content:
-            text/plain:
-              schema: { type: string }
-        "400":
-          description: Invalid configuration, missing sync password, or the downloaded backup is corrupt or cannot be decrypted (wrong password).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "409":
-          description: A required credential exists in the vault but the vault is locked.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "500":
-          description: The download could not be written locally.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "502":
-          description: The WebDAV download failed (network error, timeout or non-2xx response).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-  /webdav/restore:
-    post:
-      summary: Restore portable configuration from a desktop WebDAV backup
-      description: >-
-        Requires the unrestricted admin token. With `download_id` it restores
-        the previously pulled backup; otherwise it downloads, decrypts and
-        validates the current remote backup. Either way it first creates an
-        automatic `pre-cloud-restore` snapshot, then overwrites portable
-        configuration and returns its id as `backup_id` so the restore can be
-        undone via `POST /config/snapshots/{id}/restore`; a partial write rolls
-        back. Malformed nonempty bodies return 400. Clients with
-        `webdav.expected_target` send the confirmed destination in
-        `expected_target` when restoring from the server.
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DesktopWebDavRestoreRequest" }
-      responses:
-        "200":
-          description: The restore completed and reports which backup was applied and its rollback snapshot id.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DesktopWebDavRestoreResult" }
-        "413":
-          description: >-
-            The handler reads `axum::body::Bytes`. Axum rejects an oversized
-            body before the handler runs.
-          content:
-            text/plain:
-              schema: { type: string }
-        "412":
-          description: >-
-            webdav_target_changed. Saved settings differ from expected_target.
-            No transfer or restore occurred. Reload and confirm again.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "400":
-          description: Invalid configuration or download id, missing sync password, or a corrupt/undecryptable backup.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing or invalid bearer token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: Requires the unrestricted admin token; a scoped token gets 403.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "409":
-          description: A required credential exists in the vault but the vault is locked.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "500":
-          description: Applying the backup failed; the previous configuration is restored from the pre-restore snapshot when possible.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "502":
-          description: The WebDAV download failed (network error, timeout or non-2xx response).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
 
   /containers/runtimes:
     get:

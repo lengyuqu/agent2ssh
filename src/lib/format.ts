@@ -2,7 +2,7 @@
  *
  * Consolidates the per-component copies that previously lived in
  * ApprovalDetail, ApprovalQueue, ConfigSnapshotsPanel, LiveActivityPanel,
- * SyncPanel, ForwardPanel and RecordingsPanel. Behaviour is unchanged:
+ * ForwardPanel and RecordingsPanel. Behaviour is unchanged:
  * null/empty input falls back at the call site, invalid strings pass through.
  */
 
@@ -15,7 +15,7 @@
  * PM` next to Chinese labels. `formatClockTime`'s `[]` is the same choice
  * spelled explicitly. Whether the two signals should be joined is a product
  * decision, not a bug fix — recorded as L2-55 in `OPT-LOOP-L2-PENDING.md`.
- * Consumers: AuditPanel, FilePreview, SyncPanel, ConfigSnapshotsPanel,
+ * Consumers: AuditPanel, FilePreview, ConfigSnapshotsPanel,
  * RecordingsPanel, LiveActivityPanel, AuditCharts, SettingsMenu, ApprovalDetail,
  * ApprovalQueue, ApprovalWorkbench.
  *

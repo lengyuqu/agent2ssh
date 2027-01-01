@@ -10,9 +10,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use agent2ssh::{
-    desktop_sync, encrypt_backup, webdav_v2::contract::ENVELOPE_MAGIC, ENCRYPTED_MAGIC,
-};
+use agent2ssh::{encrypt_backup, webdav_v2::contract::ENVELOPE_MAGIC, ENCRYPTED_MAGIC};
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -52,7 +50,7 @@ fn legacy_decrypt_never_exports_v2_material() {
 }
 
 #[test]
-fn legacy_decrypt_and_desktop_reader_still_open_v1() {
+fn offline_decryption_still_opens_existing_backup_files() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let plaintext = br#"{"version":1,"exportedAt":"2030-01-01T12:00:00Z","files":[{"path":"hosts.json","content":"{}","bytes":2}]}"#;
@@ -60,7 +58,6 @@ fn legacy_decrypt_and_desktop_reader_still_open_v1() {
     let output = home.join("desktop-v1.json");
     let encrypted = encrypt_backup(SYNC_PASSWORD.as_bytes(), plaintext).unwrap();
     fs::write(&input, &encrypted).unwrap();
-    assert!(desktop_sync::decode(SYNC_PASSWORD, &encrypted).is_ok());
 
     let failed = decrypt_with_cli(home, &input, &output, "wrong");
     assert!(!failed.status.success());

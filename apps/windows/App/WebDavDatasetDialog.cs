@@ -37,7 +37,7 @@ internal sealed class WebDavDatasetDialog
     private readonly PasswordBox password = Id(new PasswordBox { Header = "WebDAV 登录密码（留空保留）" }, "WebDavV2Password");
     private readonly PasswordBox passphrase = Id(new PasswordBox { Header = "同步加密口令（留空保留）" }, "WebDavV2SyncPassword");
     private readonly TextBox downloadId = Input("下载 ID", "WebDavV2DownloadId");
-    private readonly TextBox sourceId = Input("备份 ID / 旧版下载 ID / 旧 CLI URL", "WebDavV2SourceId");
+    private readonly TextBox sourceId = Input("备份 ID", "WebDavV2SourceId");
     private readonly TextBox operationId = Input("操作 ID", "WebDavV2OperationId");
     private readonly ComboBox localVersions = Id(new ComboBox { Header = "本机版本", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2LocalVersions");
     private readonly TextBox localLimit = Input("保留份数（1–100）", "WebDavV2LocalLimit");
@@ -46,7 +46,6 @@ internal sealed class WebDavDatasetDialog
     private readonly TextBlock localScope = Text("", "WebDavV2LocalScope");
     private readonly ComboBox backups = Id(new ComboBox { Header = "云端备份历史", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Backups");
     private readonly ComboBox actions = Id(new ComboBox { Header = "操作", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Action");
-    private readonly ComboBox sources = Id(new ComboBox { Header = "下载来源", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Source");
     private readonly CheckBox confirmUndo = Id(new CheckBox { Content = "确认按原操作 ID 撤销最近一次本机提交（云端保留）" }, "WebDavV2UndoConfirm");
     private readonly CheckBox consent = Id(new CheckBox { Content = "同意在本机按此目标和范围自动合并" }, "WebDavV2AutoConsent");
     private readonly CheckBox[] scopes = DatasetModel.Kinds.Select(kind => Id(new CheckBox
@@ -63,12 +62,11 @@ internal sealed class WebDavDatasetDialog
     private DatasetJournalEntry? pending;
     private Guid? missingOperation, lastApplied;
     private bool busy, painting, loaded;
-    private readonly bool importing;
     private string? readFailure;
 
     internal WebDavDatasetDialog(DaemonClient client, DatasetRoute route, DatasetJournal journal,
         XamlRoot root, Func<bool> current, Func<Task> refreshLocal, CancellationToken ct,
-        AutoBackupProfile? automatic = null, string? legacyDownload = null)
+        AutoBackupProfile? automatic = null)
     {
         this.client = client;
         this.route = route;
@@ -76,7 +74,6 @@ internal sealed class WebDavDatasetDialog
         this.current = current;
         this.refreshLocal = refreshLocal;
         this.automatic = automatic;
-        importing = legacyDownload != null;
         hostToken = ct;
         lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         dialog = Id(new ContentDialog
@@ -124,7 +121,6 @@ internal sealed class WebDavDatasetDialog
         AddOptions(actions, [("join", "首次接入 · 合并两端"), ("sync", "立即同步"), ("create_backup", "创建加密备份"),
             ("restore_merge", "合并恢复指定下载"), ("restore_replace_scope", "覆盖恢复所选范围")]);
         actions.SelectionChanged += (_, _) => Invalidate();
-        if (legacyDownload != null) actions.SelectedIndex = 3;
         panel.Children.Add(actions);
         var scopePanel = new StackPanel { Spacing = 4 };
         for (int offset = 0; offset < scopes.Length; offset += 3)
@@ -157,22 +153,19 @@ internal sealed class WebDavDatasetDialog
             panel.Children.Add(localSection);
         }
 
-        AddOptions(sources, [("backup", "V2 备份 ID"), ("legacy_download", "旧版桌面下载 ID"), ("legacy_cli", "旧版 CLI 已保存 URL")]);
-        sources.SelectedIndex = legacyDownload == null ? 0 : 1;
-        sourceId.Text = legacyDownload ?? "";
         historyButton = Button("加载备份历史", "WebDavV2LoadBackups", LoadHistory);
         downloadButton = Button("下载并校验", "WebDavV2Download", Download);
         backups.SelectionChanged += (_, _) =>
         {
-            if (backups.SelectedItem is ComboBoxItem { Tag: string id }) { sources.SelectedIndex = 0; sourceId.Text = id; }
+            if (backups.SelectedItem is ComboBoxItem { Tag: string id }) { sourceId.Text = id; }
         };
         downloadId.TextChanged += (_, _) => Invalidate();
         var historyPane = new StackPanel { Spacing = 8 };
-        foreach (var field in new UIElement[] { historyButton, backups, sources, sourceId, downloadButton, downloadText, downloadId })
+        foreach (var field in new UIElement[] { historyButton, backups, sourceId, downloadButton, downloadText, downloadId })
             historyPane.Children.Add(field);
         panel.Children.Add(Id(new Expander
         {
-            Header = "备份历史与指定下载恢复", Content = historyPane, IsExpanded = legacyDownload != null,
+            Header = "备份历史与指定下载恢复", Content = historyPane,
             HorizontalAlignment = HorizontalAlignment.Stretch
         }, "WebDavV2History"));
 
@@ -353,7 +346,6 @@ internal sealed class WebDavDatasetDialog
                 ScopeConfirmed(config!.ExpectedTarget, dataset, Scope, preference) &&
                 !preference.Scheduled && preference.Pause != AutoBackupPause.OutcomeUnknown));
             autoText.Text = active ? "V2 自动同步已启用。启动、合并本机更改后及每十分钟检查。" :
-                preference.Scheduled ? "旧版自动备份正在运行。请先在 WebDAV 设置关闭旧版自动备份。" :
                 preference.Pause == AutoBackupPause.TargetChanged ? "请预览并确认当前目标和范围，再启用自动同步。" :
                 "本机自动同步已关闭。应用首次接入或立即同步的预览后，可启用同范围的自动同步。";
         }
@@ -412,7 +404,7 @@ internal sealed class WebDavDatasetDialog
         bool initial = !loaded;
         loaded = true;
         await ReadStatus();
-        if (initial && !importing && health?.SyncEffect != null) actions.SelectedIndex = 1;
+        if (initial && health?.SyncEffect != null) actions.SelectedIndex = 1;
     }
 
     private async Task ReadStatus(bool showStatus = true)
@@ -543,12 +535,7 @@ internal sealed class WebDavDatasetDialog
         var target = await FreshTarget();
         string id = sourceId.Text.Trim();
         if (id.Length == 0) throw new InvalidOperationException("请输入所选来源的 ID 或 URL。");
-        var request = Value(sources) switch
-        {
-            "legacy_download" => new DatasetDownloadRequest(target, LegacyDownloadId: id),
-            "legacy_cli" => new DatasetDownloadRequest(target, LegacyCliUrl: id),
-            _ => new DatasetDownloadRequest(target, BackupId: ParseId(id, "备份"))
-        };
+        var request = new DatasetDownloadRequest(target, BackupId: ParseId(id, "备份"));
         var result = await client.DownloadDataset(route, request, Token);
         if (await FreshTarget() != target) throw new DaemonInstanceChangedException();
         download = result;
@@ -623,8 +610,6 @@ internal sealed class WebDavDatasetDialog
         DatasetReceipt receipt;
         using (var lease = automatic?.Lock())
         {
-            if (lease?.Read() is { Dataset: null } old && (old.Scheduled || old.Pause == AutoBackupPause.OutcomeUnknown))
-                throw new InvalidOperationException("请关闭旧版自动备份并回查待确认结果，再应用 V2 计划。");
             if ((localRestore || selected.Operation == "restore_replace_scope") && lease?.Read().Dataset.HasValue == true)
                 lease.Save(AutoBackupPreference.Off);
             receipt = await journal.Apply(client, route, target, apply, Token);
@@ -699,8 +684,6 @@ internal sealed class WebDavDatasetDialog
         {
             if (lease?.Read() is { Scheduled: true } preference)
             {
-                if (preference.Dataset == null)
-                    throw new InvalidOperationException("请关闭旧版自动备份，再撤销 V2 提交。");
                 lease.Save(preference with { Pause = AutoBackupPause.TargetChanged });
             }
             result = await journal.Undo(client, route, target, id, Token, retry: false);

@@ -2,7 +2,7 @@
 //!
 //! Phase A/B made each credential reference self-describing with a content tag.
 //! Phase C uses that tag to decide whether a `hosts.json` from a snapshot,
-//! template, WebDAV pull or desktop cloud backup may be written over the
+//! template or local snapshot may be written over the
 //! current `secrets.enc`. Restoring an older `hosts.json` used to silently
 //! resolve its bare markers to same-named but newer ciphertexts.
 //!

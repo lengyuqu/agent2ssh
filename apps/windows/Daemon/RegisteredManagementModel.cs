@@ -22,7 +22,7 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
     internal bool CanExtendSettings => Settings && Trusted && Both(SettingsCapability) &&
         Both("remote.workflow.extended_settings");
     internal bool CanWebDav => Settings && Trusted && Both(SettingsCapability) &&
-        Both("webdav.sync") && Both("webdav.expected_target");
+        Both(DatasetModel.Capability);
     internal bool CanResident => NonFile && Both(NonFileCapability);
     internal bool CanLocalExec => Trusted && CanResident && Advanced &&
         Both(AdvancedCapability) && PeerSupports("local-environments.list");
@@ -47,21 +47,12 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
         "policies" when !CanPolicies => Unsupported,
         "resident" when !CanResident => Unsupported,
         "local_exec" when !CanLocalExec => Unsupported,
-        "webdav" or "webdav-push" when !CanWebDav =>
+        "webdav" or "webdav-push" or "webdav-v2" when !CanWebDav =>
             "WebDAV 需要双方 daemon 支持目标绑定、完整管理权限以及 HTTPS 或回环登记地址。",
         _ => null
     };
 
     internal const string Unsupported = "该登记服务缺少此功能所需的能力或权限。";
-}
-
-internal enum RegisteredWebDavAction { Save, Test, Push, Pull, RestoreDownload, RestoreLatest }
-
-internal sealed record RegisteredWebDavDownload(RegisteredConnectionBinding Binding,
-    WebDavTarget Target, DesktopWebDavPullResult Result)
-{
-    internal bool Matches(RegisteredConnectionBinding binding, WebDavTarget target) =>
-        Binding.SameTarget(binding) && Target == target;
 }
 
 internal static class RegisteredManagementModel
@@ -72,24 +63,8 @@ internal static class RegisteredManagementModel
     internal static bool Delegated(string tool) => tool is "keys" or "connections" or "recordings" or
         "snapshots" or "activity" or "tunnels" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor" or "credentials" or "prompts";
 
-    internal static string? WebDavBlock(DesktopWebDavConfigView view, RegisteredWebDavAction action)
-    {
-        if (action == RegisteredWebDavAction.Save) return null;
-        if (!view.Configured) return "请先保存登记服务的 WebDAV 地址和路径。";
-        if (!WebDavModel.TryUploadDestination(view.Target, out var destination) ||
-            !TrustedDestination(destination))
-            return "WebDAV 备份地址需要 HTTPS 或回环 HTTP。";
-        return action == RegisteredWebDavAction.Test ? null : WebDavModel.UploadBlock(view);
-    }
-
     internal static bool TrustedDestination(Uri? destination) => destination != null &&
         (destination.Scheme == "https" || destination.Scheme == "http" && destination.IsLoopback);
-
-    internal static void CheckWebDavView(DesktopWebDavConfigView view)
-    {
-        if (view.Url == null || view.RemotePath == null || view.Status == null)
-            throw new InvalidDataException("登记服务返回的 WebDAV 配置不完整。");
-    }
 
     internal static string? StringArgument(JsonElement arguments, string key)
     {
