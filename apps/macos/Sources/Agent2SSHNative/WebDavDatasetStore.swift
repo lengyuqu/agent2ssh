@@ -694,10 +694,12 @@ final class WebDavDatasetStore {
                 try await apply(plan, choices: [:], using: service, current: current)
             } else {
                 receipt = nil
-                automaticPendingConflicts = plan.changes.pending.conflicts
                 notice = plan.changes.pending.hasItems
                     ? L("自动检查完成。仍有项目待处理。") : L("自动检查完成，无变更。")
                 try await readStatus(target, using: service, current: current)
+                if current == epoch, autoEnabled {
+                    automaticPendingConflicts = plan.changes.pending.conflicts
+                }
             }
         } catch { report(error, current: current) }
     }
