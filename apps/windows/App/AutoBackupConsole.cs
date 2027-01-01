@@ -22,16 +22,8 @@ public sealed partial class MainWindow
     private AutoBackupPreference autoBackupPreference = AutoBackupPreference.Off;
     private string? autoBackupNotice, autoBackupStorageError;
     internal bool AutoBackupBusy { get; private set; }
-    internal bool AutoBackupUnknown
-    {
-        get
-        {
-            if (autoBackupSource == null) return false;
-            try { return new DatasetJournal(autoBackupSource.BackupConfigDirectory).Read() != null; }
-            catch (IOException) { return true; }
-            catch (UnauthorizedAccessException) { return true; }
-        }
-    }
+    private bool WebDavSyncUnknown => autoBackupSource is { } source &&
+        new DatasetJournal(source.BackupConfigDirectory).HasUnresolvedOperation();
 
     private bool AutoBackupCanRead => !closed && !exiting && !closeDialog &&
         autoBackupSource != null && client == autoBackupSource && review is { Unreachable: false };
@@ -79,7 +71,7 @@ public sealed partial class MainWindow
             ReloadAutoBackupPreference();
             if (autoBackupPreference.Scheduled) autoSchedule.Note("启动检查");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             AutoBackupStorageFailed();
         }
@@ -109,7 +101,7 @@ public sealed partial class MainWindow
             }
             AdoptAutoBackupPreference(current);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             AutoBackupStorageFailed();
         }

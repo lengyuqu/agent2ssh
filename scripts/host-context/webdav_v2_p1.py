@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import live
-from webdav_v2_daemon import HEAD, HOST, Exchange
+from webdav_v2_daemon import HEAD, HOST, SCOPE, Exchange
 
 PROFILE = {"name": HOST, "host": "192.0.2.14", "user": "synthetic"}
 
@@ -28,6 +28,25 @@ class Regressions(Exchange):
             )
             self.assertEqual(self.action(service, "status")["state"], "in_sync")
         self.assertEqual(self.writes(), before)
+
+    def test_reenabling_credentials_after_narrow_sync_keeps_verified_revisions(self):
+        a = self.a
+        a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)
+        self.join()
+        before = (a.directory / "secrets.enc").read_bytes()
+        a.call("/snippets", {"name": "narrow", "command": "echo synthetic"})
+        self.apply(a, self.plan(a, scope=[kind for kind in SCOPE if kind != "credential"]))
+        self.reconnect(a)
+        self.assertTrue((a.directory / "secrets.enc").read_bytes() == before)
+        plan = self.plan(a)
+        self.assertEqual(plan["changes"]["received"], 0)
+        self.assertEqual(plan["changes"]["published"], 0)
+        self.assertFalse(plan["conflicts"])
+        # Changes made while the credential was hidden must still surface.
+        a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)
+        a.call("/snippets", {"name": "narrow", "command": "echo changed"})
+        self.apply(a, self.plan(a, scope=[kind for kind in SCOPE if kind != "credential"]))
+        self.assertEqual(self.plan(a)["changes"]["published"], 1)
 
     def test_snippet_only_commit_preserves_managed_keys_and_memory_cursors(self):
         a = self.a

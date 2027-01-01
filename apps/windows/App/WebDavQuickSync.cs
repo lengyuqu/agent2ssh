@@ -9,7 +9,6 @@ namespace Agent2SSHNative;
 public sealed partial class MainWindow
 {
     internal bool WebDavQuickSyncBusy { get; private set; }
-    internal bool WebDavQuickSyncUnknown { get; private set; }
 
     internal async void OpenWebDavQuickSync()
     {
@@ -46,12 +45,7 @@ public sealed partial class MainWindow
         finally
         {
             WebDavQuickSyncBusy = false;
-            if (Current())
-            {
-                try { WebDavQuickSyncUnknown = new DatasetJournal(source.BackupConfigDirectory).Read() != null; }
-                catch (Exception) { WebDavQuickSyncUnknown = true; }
-                PaintWebDav();
-            }
+            if (Current()) PaintWebDav();
         }
     }
 
@@ -61,6 +55,7 @@ public sealed partial class MainWindow
         if (openSettings) OpenSettings("webdav");
         SetStatusMessage(notice);
         if (!remotePage && !TerminalContentVisible && !settingsOpen) WorkspaceHostNotice.Text = notice;
+        autoBackupNotice = notice;
         ShowText(WebDavNotice, notice);
     }
 }

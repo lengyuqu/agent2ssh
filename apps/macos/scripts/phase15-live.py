@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real native windows against private daemons, SSH endpoints and loopback WebDAV."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from urllib.request import Request
+from uuid import uuid4
 import json
 import time
 from pathlib import Path
@@ -31,6 +33,33 @@ def setup(case, endpoints):
     if case == "peer-topology-proxy":
         config["hosts"][1]["proxy_id"] = "fixture-proxy"
     source.write_text(json.dumps(config))
+
+
+@contextmanager
+def peer_dataset(root, peer, changed):
+    """The peer owns its target. The registered client may only preview it."""
+    server = runpy.run_path(str(Path(__file__).with_name("pm18-pm23-fixture.py")))["DavServer"]
+    with closing(server()) as dav:
+        peer.request("/secrets/unlock", {"intent": "initialize", "password": uuid4().hex})
+        instance = peer.request("/health")["instance_id"]
+
+        def configure(collection):
+            head = f"dataset-v2/{collection}/head.a2ssh-v2"
+            body = dict(enabled=True, url=dav.base_url, username=dav.user, password=dav.password,
+                        sync_password=uuid4().hex, remote_path=head)
+            request = Request(peer.url + "/webdav/v2/config", method="PUT", data=json.dumps(body).encode(),
+                              headers={"Content-Type": "application/json", "Authorization": f"Bearer {peer._token}",
+                                       "X-Agent2SSH-Workflow-Instance": instance})
+            with peer.opener.open(request, timeout=20) as response:
+                assert json.load(response)["expected_target"]["remote_path"] == head
+
+        configure("preview")
+        checks = [("target-change", lambda: configure("changed"))] if changed else []
+        with M14["observe"](root, checks):
+            yield
+        with dav.state.lock:
+            assert any(method == "GET" and "preview/" in path for method, path in dav.state.requests)
+            assert not dav.state.objects, "cancelled or stale preview published data"
 
 
 @contextmanager
@@ -87,8 +116,7 @@ def check(case, endpoints):
         with M14["observe"](root, [("listening", send_events)]):
             yield
     elif case.startswith("peer-dav"):
-        name = "webdav-changed" if case == "peer-dav-changed" else "webdav"
-        with M14["webdav"](name, root, peer):
+        with peer_dataset(root, peer, case == "peer-dav-changed"):
             yield
     else:
         yield
@@ -97,8 +125,7 @@ def check(case, endpoints):
         for endpoint in (local, peer):
             assert not endpoint.request("/forwards") and not endpoint.request("/playbooks/runs")["runs"]
         print("PASS shortcuts launched no connections, forwards or playbooks", case, flush=True)
-    if not case.startswith("peer-dav"):
-        assert before == [(item.profile / "hosts.json").read_bytes() for item in (local, peer)]
+    assert before == [(item.profile / "hosts.json").read_bytes() for item in (local, peer)]
     for item in endpoints:
         if item.label in SHELLS.get(case, []):
             assert (item.files / "shell-opened").read_text() == "launch\n", item.label

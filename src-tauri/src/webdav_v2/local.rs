@@ -345,7 +345,12 @@ impl LocalStore {
                     values.insert(*handle, value);
                 }
             }
-            replica.markers.insert(object.id, tags);
+            if !matches!(
+                material,
+                LocalMaterial::LocalOnly | LocalMaterial::Locked | LocalMaterial::Unreadable
+            ) {
+                replica.markers.insert(object.id, tags);
+            }
             rows.push(row);
             slots.insert(object, material);
         }

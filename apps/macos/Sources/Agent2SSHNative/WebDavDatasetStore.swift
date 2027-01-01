@@ -54,6 +54,8 @@ final class WebDavDatasetStore {
     private(set) var isLocal = false
 
     private(set) var config: WebDavDatasetConfig?
+    private(set) var unconfigured = false
+    var showsConfigurationForm: Bool { isLocal && (config != nil || unconfigured) }
     private(set) var status: WebDavDatasetStatus?
     private(set) var draft = WebDavDatasetUpdate()
     private(set) var dirty = false
@@ -111,8 +113,8 @@ final class WebDavDatasetStore {
     }
 
     var canSave: Bool {
-        isLocal && available && !working && !hasModal && pendingAllowsSave
-            && config != nil && dirty && !draft.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        showsConfigurationForm && available && !working && !hasModal && pendingAllowsSave
+            && dirty && !draft.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.remotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -166,6 +168,7 @@ final class WebDavDatasetStore {
         serviceKey = nil
         availability = nil
         config = nil
+        unconfigured = false
         status = nil
         draft = .init()
         dirty = false
@@ -210,8 +213,8 @@ final class WebDavDatasetStore {
     }
 
     func discardDraft() {
-        guard let config, !working else { return }
-        draft = .init(config)
+        guard showsConfigurationForm, !working else { return }
+        draft = config.map(WebDavDatasetUpdate.init) ?? .init()
         dirty = false
         onScheduleChange?()
     }
@@ -235,6 +238,7 @@ final class WebDavDatasetStore {
             receipt = nil
             cancelConfirmations()
         }
+        unconfigured = false
         config = saved
         if !dirty { draft = .init(saved) }
         if needsTargetReview || !saved.syncPasswordConfigured || !saved.expectedTarget.enabled {
@@ -243,14 +247,32 @@ final class WebDavDatasetStore {
     }
 
     func loadIfNeeded() async {
-        if config == nil { await reload() }
+        if config == nil && !unconfigured { await reload() }
     }
 
     func reload() async {
         guard !hasModal, let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
-            let saved = try await service.datasetConfig()
+            let saved: WebDavDatasetConfig
+            do {
+                saved = try await service.datasetConfig()
+            } catch let failure as DaemonError where failure.kind == .response &&
+                failure.status == 412 && failure.code == "unsupported" {
+                // A V2-capable daemon uses this response for a missing settings
+                // file. Other errors must not unlock an empty replacement form.
+                guard current == epoch, available else { return }
+                disableAutomatic()
+                config = nil
+                status = nil
+                localHistory = nil
+                backups = nil
+                download = nil
+                receipt = nil
+                unconfigured = true
+                if !dirty { draft = .init() }
+                return
+            }
             guard current == epoch, available else { return }
             adopt(saved)
             if let operation = pending, !operation.isUndo {
@@ -339,7 +361,7 @@ final class WebDavDatasetStore {
     }
 
     func openPalettePreview(_ id: UUID) async {
-        guard palettePreviewID == id, consumedPalettePreview != id else { return }
+        guard !working, palettePreviewID == id, consumedPalettePreview != id else { return }
         consumedPalettePreview = id
         await loadIfNeeded()
         guard !Task.isCancelled, palettePreviewID == id, canPreviewSync else { return }

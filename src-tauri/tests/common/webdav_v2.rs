@@ -39,6 +39,9 @@ pub enum PutFault {
 pub struct Behavior {
     pub tags: Tags,
     pub dav_locks: bool,
+    pub allow_competing_locks: bool,
+    pub ignore_missing_lock: bool,
+    pub lock_returns_ok: bool,
     pub ignore_expired_lock: bool,
     pub ignore_create_condition: bool,
     pub ignore_replace_condition: bool,
@@ -290,7 +293,7 @@ fn respond(state: &mut State, request: Request) -> Response {
     }
     match method.as_str() {
         "LOCK" if state.behavior.dav_locks => {
-            if state.locks.contains_key(&path) {
+            if state.locks.contains_key(&path) && !state.behavior.allow_competing_locks {
                 return Response::status(423);
             }
             let created = !state.objects.contains_key(&path);
@@ -300,7 +303,11 @@ fn respond(state: &mut State, request: Request) -> Response {
             let token = format!("<urn:uuid:{}>", uuid::Uuid::new_v4());
             state.locks.insert(path, token.clone());
             Response {
-                status: if created { 201 } else { 200 },
+                status: if created && !state.behavior.lock_returns_ok {
+                    201
+                } else {
+                    200
+                },
                 headers: format!("Lock-Token: {token}\r\n"),
                 ..Response::default()
             }
@@ -342,7 +349,9 @@ fn respond(state: &mut State, request: Request) -> Response {
         }
         "PUT" => {
             if let Some(token) = state.locks.get(&path) {
-                if headers.get("if") != Some(&format!("({token})")) {
+                if !state.behavior.ignore_missing_lock
+                    && headers.get("if") != Some(&format!("({token})"))
+                {
                     return Response::status(423);
                 }
             } else if headers.contains_key("if") && !state.behavior.ignore_expired_lock {

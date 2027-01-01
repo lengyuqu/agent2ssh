@@ -27,9 +27,19 @@ struct WebDavDatasetView: View {
             }
         }
         .accessibilityIdentifier("webdav-v2")
-        .task { await store.loadIfNeeded() }
         .task(id: store.palettePreviewID) {
-            if let id = store.palettePreviewID { await store.openPalettePreview(id) }
+            if let id = store.palettePreviewID {
+                await store.openPalettePreview(id)
+            } else {
+                await store.loadIfNeeded()
+            }
+        }
+        .onChange(of: store.working) { _, working in
+            // The parent settings view may have started a load before
+            // the palette presented this pane. Retry only unconsumed requests.
+            if !working, let id = store.palettePreviewID {
+                Task { await store.openPalettePreview(id) }
+            }
         }
         .onDisappear { store.cancelConfirmations() }
         .onChange(of: store.download?.downloadId) { _, _ in
@@ -71,61 +81,62 @@ struct WebDavDatasetView: View {
     }
 
     @ViewBuilder private var configuration: some View {
-        if let config = store.config {
-            if store.isLocal {
-                Toggle(L("启用 WebDAV V2"), isOn: field(\.enabled))
-                    .accessibilityIdentifier("webdav-v2-enabled")
-                LabeledContent("WebDAV URL") {
-                    TextField("https://dav.example/remote.php/dav/files/user", text: field(\.url))
-                        .accessibilityIdentifier("webdav-v2-url")
-                }
-                .settingsAnchor(.webdav)
-                LabeledContent(L("用户名")) {
-                    TextField(L("可选"), text: field(\.username))
-                        .accessibilityIdentifier("webdav-v2-username")
-                }
-                LabeledContent(L("远端路径")) {
-                    TextField("dataset-v2/default/head.a2ssh-v2", text: field(\.remotePath))
-                        .accessibilityIdentifier("webdav-v2-remote-path")
-                }
-                LabeledContent(L("WebDAV 密码")) {
-                    SecureField(config.passwordConfigured ? L("已保存，留空保留") : L("可选"), text: secret(\.password))
-                        .accessibilityIdentifier("webdav-v2-password")
-                }
-                if config.passwordConfigured {
-                    Toggle(L("保存后清除已保存的 HTTP 密码"), isOn: field(\.clearPassword))
-                }
-                LabeledContent(L("同步加密口令")) {
-                    SecureField(config.syncPasswordConfigured ? L("已保存，留空保留") : L("同步加密口令"),
-                                text: secret(\.syncPassword))
-                        .accessibilityIdentifier("webdav-v2-sync-password")
-                }
-                if store.pending?.isUndo == false {
-                    Text(L("结果待确认时只能更新原目标的同步口令。验证通过后会回查原操作。"))
+        if store.showsConfigurationForm {
+            Toggle(L("启用 WebDAV V2"), isOn: field(\.enabled))
+                .accessibilityIdentifier("webdav-v2-enabled")
+            LabeledContent("WebDAV URL") {
+                TextField("https://dav.example/remote.php/dav/files/user", text: field(\.url))
+                    .accessibilityIdentifier("webdav-v2-url")
+            }
+            .settingsAnchor(.webdav)
+            LabeledContent(L("用户名")) {
+                TextField(L("可选"), text: field(\.username))
+                    .accessibilityIdentifier("webdav-v2-username")
+            }
+            LabeledContent(L("远端路径")) {
+                TextField("dataset-v2/default/head.a2ssh-v2", text: field(\.remotePath))
+                    .accessibilityIdentifier("webdav-v2-remote-path")
+            }
+            LabeledContent(L("WebDAV 密码")) {
+                SecureField(store.config?.passwordConfigured == true ? L("已保存，留空保留") : L("可选"), text: secret(\.password))
+                    .accessibilityIdentifier("webdav-v2-password")
+            }
+            if store.config?.passwordConfigured == true {
+                Toggle(L("保存后清除已保存的 HTTP 密码"), isOn: field(\.clearPassword))
+            }
+            LabeledContent(L("同步加密口令")) {
+                SecureField(store.config?.syncPasswordConfigured == true ? L("已保存，留空保留") : L("同步加密口令"),
+                            text: secret(\.syncPassword))
+                    .accessibilityIdentifier("webdav-v2-sync-password")
+            }
+            if store.pending?.isUndo == false {
+                Text(L("结果待确认时只能更新原目标的同步口令。验证通过后会回查原操作。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if store.config?.syncPasswordConfigured == true {
+                Text(L("其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("webdav-v2-sync-password-state")
+            }
+            HStack {
+                Button(L("保存配置")) { Task { await store.save() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canSave)
+                    .accessibilityIdentifier("webdav-v2-save")
+                if store.dirty {
+                    Button(L("丢弃修改")) { store.discardDraft() }
+                        .disabled(store.working)
+                    Text(L("有未保存的修改，自动同步已暂停。"))
                         .font(.caption).foregroundStyle(.secondary)
-                } else if config.syncPasswordConfigured {
-                    Text(L("其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("webdav-v2-sync-password-state")
                 }
-                HStack {
-                    Button(L("保存配置")) { Task { await store.save() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!store.canSave)
-                        .accessibilityIdentifier("webdav-v2-save")
-                    if store.dirty {
-                        Button(L("丢弃修改")) { store.discardDraft() }
-                            .disabled(store.working)
-                        Text(L("有未保存的修改，自动同步已暂停。"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } else {
+            }
+        } else if !store.isLocal, store.config != nil || store.unconfigured {
+            if let config = store.config {
                 Text(workspace.settingsConfirmation(config.expectedTarget.displayDestination))
                     .font(.callout).textSelection(.enabled)
-                Text(L("请在服务所在设备上保存 V2 目标。"))
-                    .font(.caption).foregroundStyle(.secondary)
             }
+            Text(L("请在服务所在设备上保存 V2 目标。"))
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("webdav-v2-remote-target")
         } else if store.working {
             ProgressView().controlSize(.small)
         } else if store.error == nil {

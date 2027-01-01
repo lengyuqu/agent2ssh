@@ -43,6 +43,31 @@ struct WebDavDatasetLiveTests {
         try #require(store.receipt?.status == .completed, "\(store.error ?? "")")
     }
 
+    @Test func firstConfigurationCanSaveAndJoin() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "first-setup" else { return }
+        let suite = "wdv16.first." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try await endpoint("A", env)
+        let source = await store(a, id: "new-profile", defaults: defaults)
+        try #require(source.config == nil && source.error == nil && source.showsConfigurationForm)
+        source.edit(\.enabled, true)
+        source.edit(\.url, try #require(env["WDV16_URL"]))
+        source.edit(\.syncPassword, UUID().uuidString)
+        try #require(source.canSave)
+        source.discardDraft()
+        #expect(!source.dirty && source.draft.url.isEmpty && source.draft.syncPassword == nil)
+        source.edit(\.enabled, true)
+        source.edit(\.url, try #require(env["WDV16_URL"]))
+        source.edit(\.syncPassword, UUID().uuidString)
+        await source.save()
+        try #require(source.config?.syncPasswordConfigured == true)
+        #expect(source.draft.syncPassword == nil)
+        try await apply(.join, using: source)
+        #expect(source.joined && !source.autoEnabled)
+    }
+
     @Test func twoIndependentProfilesRoundTripThroughNativeClient() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["WDV16_LIVE_PHASE"] == "exchange" else { return }

@@ -785,6 +785,17 @@ pub(super) fn stage(
     commit: &LocalCommit<'_>,
 ) -> Result<()> {
     let ops = commit.operations;
+    // A partial inventory deliberately represents hidden credentials as
+    // local-only. Keep the last observed revision and tag until this scope
+    // can actually inspect the slot again.
+    let visible_material = |row: &Revision| {
+        commit.scope.0.contains(&row.object.kind)
+            && credential(row).is_none_or(|(owner, _, _)| commit.scope.0.contains(&owner.kind))
+            && !matches!(
+                capture.view.materials.get(&row.object),
+                Some(LocalMaterial::LocalOnly | LocalMaterial::Locked | LocalMaterial::Unreadable)
+            )
+    };
     let mut old = capture.next_state.locators();
     let mut rows: Rows = capture
         .view
@@ -888,7 +899,7 @@ pub(super) fn stage(
         )?;
         for row in rows
             .values()
-            .filter(|r| r.object.kind == ObjectKind::Credential)
+            .filter(|r| r.object.kind == ObjectKind::Credential && visible_material(r))
         {
             replica
                 .markers
@@ -933,14 +944,18 @@ pub(super) fn stage(
     }
     definitions(&rows, &old, commit.scope, writes, &changed, root)?;
     replica.catalog.set_orders(order);
-    if commit.scope.0.contains(&ObjectKind::Credential)
-        || commit.scope.0.contains(&ObjectKind::ManagedKey)
-    {
-        replica.materials = rows
-            .into_values()
-            .filter(|r| r.material_state().is_some())
-            .collect();
-    }
+    let mut previous = std::mem::take(&mut replica.materials);
+    previous.retain(|row| {
+        !visible_material(row)
+            && !retired.contains(&row.object)
+            && credential(row).is_none_or(|(owner, _, _)| !retired.contains(&owner))
+    });
+    previous.extend(
+        rows.into_values()
+            .filter(|r| r.material_state().is_some() && visible_material(r)),
+    );
+    previous.sort_by_key(|r| r.object);
+    replica.materials = previous;
     Ok(())
 }
 

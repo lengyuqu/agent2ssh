@@ -16,6 +16,17 @@ internal sealed class DatasetJournal(string directory, string service = "local")
 
     internal DatasetJournalEntry? Read() => Read(PendingPath);
 
+    // Automatic and manual sync share the same journal. Exit protection
+    // must report a pending operation once, even after a client restart.
+    internal bool HasUnresolvedOperation()
+    {
+        try { return Read() != null; }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
     internal Guid? LastApplied(DatasetRoute route, DatasetTarget target) => Read(LastAppliedPath) is { Undo: false } entry &&
         entry.Service == route.ServiceBinding && entry.Target == target.Fingerprint ? entry.OperationId : null;
 

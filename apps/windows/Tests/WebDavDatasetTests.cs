@@ -27,7 +27,7 @@ internal static class WebDavDatasetTests
             selected.SequenceEqual(["connection", "credential"]), "restore preview preserves sync selections");
         Refuse(() => localPoint.RestoreScope(["group"]), "local restore refuses disjoint scope");
         var operation = Guid.NewGuid();
-        var localRoute = new DatasetRoute(target.ServiceInstanceId, target.ServiceInstanceId, "", "fixture", "fixture");
+        var localRoute = new DatasetRoute(target.ServiceInstanceId, target.ServiceInstanceId, "", DatasetModel.Fingerprint("fixture"), "fixture");
         var saved = new DatasetConfig(target, true, true);
         var pending = new DatasetJournalEntry(operation, plan.PlanId, localRoute.ServiceBinding, target.Fingerprint, false);
         var rejoin = new DatasetSettings(true, target.Url, target.Username, target.RemotePath, null, "synthetic", false, false);
@@ -67,7 +67,15 @@ internal static class WebDavDatasetTests
             }
             var reopened = new AutoBackupProfile(root.FullName).Read();
             Check(reopened.Dataset == dataset && reopened.Scheduled && reopened.Scope!.SequenceEqual(request.Scope), "V2 consent survives a restart");
-            Check(new DatasetJournal(root.FullName).Read() == null, "fresh local journal");
+            var journal = new DatasetJournal(root.FullName);
+            var path = Path.Combine(root.FullName, $"windows-webdav-v2-{DatasetModel.Fingerprint("local")}.json");
+            Check(!journal.HasUnresolvedOperation(), "fresh local journal");
+            File.WriteAllText(path, JsonSerializer.Serialize(pending));
+            Check(journal.Read() == pending && journal.HasUnresolvedOperation(), "exit warns about an unconfirmed operation on disk");
+            File.WriteAllText(path, "{");
+            Check(journal.HasUnresolvedOperation(), "corrupt journal cannot bypass or crash exit protection");
+            File.Delete(path);
+            Check(!journal.HasUnresolvedOperation(), "resolved journal clears exit warning");
         }
         finally { root.Delete(recursive: true); }
         Console.WriteLine("PASS WebDAV V2 target, scope, conflicts, expired preview, consent, file lock and redacted errors");

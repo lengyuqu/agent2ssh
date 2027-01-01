@@ -42,10 +42,18 @@ def main():
             environ.update({
                 "WDV16_A_DIR": str(self.a.directory), "WDV16_A_ADDR": f"127.0.0.1:{self.a.port}",
                 "WDV16_B_DIR": str(self.b.directory), "WDV16_B_ADDR": f"127.0.0.1:{self.b.port}",
+                "WDV16_URL": self.url + "/",
                 "WDV16_CLI": str(helpers / "agent2ssh"), "WDV16_LIVE_PHASE": phase,
             })
             subprocess.run(["swift", "test", "--package-path", str(macos), "--skip-build",
                             "--filter", "WebDavDatasetLiveTests"], check=True, env=environ, timeout=180)
+
+        def first_setup(self):
+            # Exchange preconfigures both devices. Simulate a fresh client with
+            # a new collection so no previously saved credential is available.
+            (self.a.directory / "webdav_v2.json").unlink()
+            self.native("first-setup")
+            self.assertEqual(self.action(self.a, "status")["state"], "in_sync")
 
         def peer_rotation(self):
             for device in self.a, self.b:
@@ -74,7 +82,7 @@ def main():
             self.assertEqual(self.writes(), 2, "the restarted locked peer made no HEAD writes")
 
     NativeExchange.helpers = helpers
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("exercise_native"), NativeExchange("peer_rotation")]))
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("first_setup"), NativeExchange("exercise_native"), NativeExchange("peer_rotation")]))
     return 0 if result.wasSuccessful() else 1
 
 

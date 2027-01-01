@@ -18,6 +18,8 @@ final class DatasetFixture: WebDavDatasetService {
     var updates: [WebDavDatasetUpdate] = []
     var sent: [WebDavDatasetApply] = []
     var undos: [WebDavDatasetUndoRequest] = []
+    var onReadConfig: (() async -> Void)?
+    var failConfig: DaemonError?
     var failPlan: DaemonError?
     var failUndo = false
 
@@ -29,7 +31,9 @@ final class DatasetFixture: WebDavDatasetService {
     private var none: WebDavDatasetPending { .init(conflicts: 0, needsCredentials: 0, needsConfirmation: 0) }
 
     func datasetConfig() async throws -> WebDavDatasetConfig {
-        .init(expectedTarget: target, passwordConfigured: true, syncPasswordConfigured: true)
+        await onReadConfig?()
+        if let failConfig { throw failConfig }
+        return .init(expectedTarget: target, passwordConfigured: true, syncPasswordConfigured: true)
     }
 
     func datasetUpdate(_ request: WebDavDatasetUpdate) async throws -> WebDavDatasetConfig {
@@ -108,6 +112,43 @@ struct WebDavDatasetTests {
     private func bind(_ fixture: DatasetFixture, _ store: WebDavDatasetStore, identity: String = "test-profile") async {
         store.bind(fixture, revision: UUID(), identity: identity, isLocal: true, available: { true })
         await store.loadIfNeeded()
+    }
+
+    @Test func palettePreviewSurvivesOverlappingSettingsLoad() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            store.bind(service, revision: UUID(), identity: "palette", isLocal: true) { true }
+            store.requestPalettePreview()
+            let request = try #require(store.palettePreviewID)
+            service.onReadConfig = { [weak store] in await store?.openPalettePreview(request) }
+            await store.loadIfNeeded()
+            service.onReadConfig = nil
+            #expect(service.requested.isEmpty)
+            await store.openPalettePreview(request)
+            #expect(store.preview?.plan.operation == .join)
+            store.cancelConfirmations()
+            await store.openPalettePreview(request)
+            #expect(service.requested.count == 1 && service.sent.isEmpty)
+        }
+    }
+
+    @Test func onlyMissingLocalConfigurationAllowsInitialSetup() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            service.failConfig = DaemonError(message: "offline", status: 502, kind: .response, code: "unreachable")
+            await bind(service, store)
+            #expect(!store.showsConfigurationForm && store.error != nil)
+            service.failConfig = DaemonError(message: "missing", status: 412, kind: .response, code: "unsupported")
+            await store.reload()
+            #expect(store.showsConfigurationForm && !store.canAct)
+            store.edit(\.url, "https://dav.example")
+            #expect(store.canSave)
+            store.bind(service, revision: UUID(), identity: "remote", isLocal: false) { true }
+            await store.loadIfNeeded()
+            #expect(store.unconfigured && !store.showsConfigurationForm && !store.canSave)
+        }
     }
 
     @Test func localHistoryRequiresPreviewAndHonorsCredentialSelection() async throws {

@@ -224,19 +224,15 @@ public sealed partial class MainWindow
             Add(ExitSubject.RegisteredWorkspaceDraft, "registered-workspace-draft", "登记服务操作与管理", 1,
                 ExitImpact.UnsavedDraft, "退出会丢弃尚未提交的登记服务草稿。");
 
-        if (AutoBackupUnknown)
-            Add(ExitSubject.InflightOrUnknownOperation, "webdav-auto", "本机自动备份", 1,
-                ExitImpact.ResultUnknown, "自动备份结果待核对，请在原账户确认。");
+        if (WebDavSyncUnknown)
+            Add(ExitSubject.InflightOrUnknownOperation, "webdav-sync", "WebDAV 同步", 1,
+                ExitImpact.ResultUnknown, "同步结果待确认，请在原服务回查操作。");
         if (registeredCredentials?.HasUnknown == true || RegisteredNotificationsUnknown ||
             registeredTeam?.HasUnknown == true || registeredSync?.HasUnknown == true ||
             registeredPalette?.HasUnknown == true || registeredManagement?.HasUnknown == true ||
             registeredFiles?.HasUnknown == true || RegisteredFilesWindow.HasUnknownQueue(this))
             Add(ExitSubject.InflightOrUnknownOperation, "registered-workspace-write", "登记服务操作与传输", 1,
                 ExitImpact.ResultUnknown, "登记服务操作或传输结果未确认，请在原服务核对，不要重发。");
-
-        if (WebDavQuickSyncUnknown)
-            Add(ExitSubject.InflightOrUnknownOperation, "webdav-quick-sync", "WebDAV 立即同步", 1,
-                ExitImpact.ResultUnknown, "本次同步结果待确认，请先核对原 WebDAV 目标的备份状态。");
 
         if (RegisteredSettingsUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "registered-settings-write", "登记服务设置", 1,

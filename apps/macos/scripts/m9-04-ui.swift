@@ -160,7 +160,7 @@ pressID("config-snapshot-create")
 assert(until("snapshot receipt", { byID("config-snapshot-notice") != nil }), "snapshot confirmed")
 
 for (section, control) in [
-    ("WebDAV", "webdav-url"),
+    ("WebDAV", "webdav-v2-remote-target"),
     ("Webhook", "webhook-url"),
     ("Redact", "security-redact-add"),
     ("Highlighting", "highlight-add"),

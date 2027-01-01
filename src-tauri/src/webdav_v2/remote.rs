@@ -458,14 +458,34 @@ impl Remote {
     // positive proof of both exclusion and token expiry on a disposable file.
     async fn lock_supported(&self) -> Result<bool, ContractError> {
         let url = probe_url(&self.collection)?;
-        let Ok((token, true)) = self.http.lock(&url).await else {
-            return Ok(false);
+        let (token, created) = match self.http.lock(&url).await {
+            Ok(lock) => lock,
+            Err(ContractError::ConditionalWriteUnsupported | ContractError::RemoteChanged) => {
+                return Ok(false)
+            }
+            Err(error) => return Err(error),
         };
+        if !created {
+            // An existing resource isn't ours to overwrite or delete.
+            self.http.unlock(&url, &token).await;
+            return Ok(false);
+        }
         let marker = Uuid::new_v4().as_bytes().to_vec();
         let probe = async {
+            // A server may check token syntax yet issue two exclusive locks.
+            // Test both exclusion paths independently, without If-None-Match
+            // masking a server which accepts writes from an unlocked client.
+            match self.http.lock(&url).await {
+                Err(ContractError::RemoteChanged) => (),
+                Ok((other, _)) => {
+                    self.http.unlock(&url, &other).await;
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
             if !matches!(
                 self.http
-                    .put(&url, marker.clone(), WriteCondition::Absent)
+                    .put(&url, marker.clone(), WriteCondition::UnlockedProbe)
                     .await?,
                 StatusCode::LOCKED | StatusCode::PRECONDITION_FAILED
             ) {

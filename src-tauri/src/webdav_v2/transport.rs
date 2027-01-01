@@ -24,6 +24,7 @@ pub(super) enum WriteCondition {
     Absent,
     Matches(StrongEtag),
     FreshBackup,
+    UnlockedProbe,
     Locked(String),
 }
 
@@ -121,7 +122,7 @@ impl HttpTransport {
         let request = match condition {
             WriteCondition::Absent => request.header(IF_NONE_MATCH, "*"),
             WriteCondition::Matches(tag) => request.header(IF_MATCH, tag.as_str()),
-            WriteCondition::FreshBackup => request,
+            WriteCondition::FreshBackup | WriteCondition::UnlockedProbe => request,
             WriteCondition::Locked(token) => request.header("If", format!("({token})")),
         };
         request

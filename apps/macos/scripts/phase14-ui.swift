@@ -45,7 +45,7 @@ setbuf(stdout, nil)
 AXUIElementSetMessagingTimeout(app, 1.5)
 _ = wait("host-row-poc")
 settleUI(0.65)
-if !phase.hasPrefix("webdav") && phase != "scope" { usePeer() }
+if phase != "scope" { usePeer() }
 switch phase {
 case "control":
     manageConnections()

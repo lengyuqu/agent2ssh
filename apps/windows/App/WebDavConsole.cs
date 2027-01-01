@@ -41,7 +41,6 @@ public sealed partial class MainWindow
     {
         webDavRead++;
         BindAutoBackupClient(null);
-        WebDavQuickSyncUnknown = false;
     }
 
     private void PaintWebDav() => PaintAutoBackup();

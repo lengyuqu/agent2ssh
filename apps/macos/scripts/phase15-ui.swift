@@ -112,27 +112,20 @@ func files() {
 }
 
 func webdav() {
-    func begin() {
-        key(35, [.maskCommand, .maskShift])
-        setText("palette-search", "Sync now")
-        let item = wait("palette-row-tool:webdav-sync")
-        settleUI(0.4)
-        click(item)
-        gone("palette-search")
-        _ = wait("remote-service-settings-content-webdav")
-        settleUI(0.6)
-    }
-    begin()
+    key(35, [.maskCommand, .maskShift])
+    setText("palette-search", "Sync now")
+    click(wait("palette-row-tool:webdav-sync"))
+    gone("palette-search")
+    _ = wait("remote-service-settings-content-webdav")
+    _ = wait("webdav-v2-plan-counts")
     if phase == "peer-dav" {
-        labeled("取消")
-        checkpoint("cancelled")
-        bringMainForward()
-        begin()
+        tap("webdav-v2-cancel")
+        gone("webdav-v2-plan-counts")
     } else {
         checkpoint("target-change")
+        tap("webdav-v2-apply")
+        _ = wait("webdav-v2-error")
     }
-    labeled("上传备份")
-    _ = wait(phase == "peer-dav" ? "webdav-notice" : "webdav-error")
 }
 
 setbuf(stdout, nil)

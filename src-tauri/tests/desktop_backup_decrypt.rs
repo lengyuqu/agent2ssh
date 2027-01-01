@@ -50,16 +50,9 @@ impl BackupFixture {
     }
 
     fn command(&self, output: &Path) -> Command {
-        self.command_with_mode(output, false)
-    }
-
-    fn command_with_mode(&self, output: &Path, explicit_legacy: bool) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent2ssh"));
-        command.arg("webdav");
-        if explicit_legacy {
-            command.arg("legacy");
-        }
         command
+            .arg("webdav")
             .arg("decrypt")
             .arg(self.input())
             .arg(output)
@@ -113,10 +106,10 @@ fn desktop_backup_decrypt_exports_exact_json_with_default_password_env() {
 }
 
 #[test]
-fn explicit_legacy_decrypt_accepts_an_explicit_password_env() {
+fn offline_decrypt_accepts_an_explicit_password_env() {
     let backup = BackupFixture::new();
     let result = backup
-        .command_with_mode(&backup.output(), true)
+        .command(&backup.output())
         .args(["--sync-password-env", CUSTOM_PASSWORD_ENV])
         .env(CUSTOM_PASSWORD_ENV, PASSWORD)
         .env("AGENT2SSH_SYNC_PASSWORD", "unused-wrong-default")

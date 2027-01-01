@@ -884,3 +884,39 @@ async fn exclusive_dav_lock_requires_exclusion_and_rejection_of_expired_tokens()
         }
     }
 }
+
+#[tokio::test]
+async fn fallback_checks_lock_exclusion_independently_of_http_conditions() {
+    // HTTP create can still work when the server ignores If-Match. A
+    // 412 for If-None-Match on a locked probe would prove nothing here.
+    for (allow_competing_locks, ignore_missing_lock, lock_returns_ok) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let dav = Dav::start(Behavior {
+            ignore_replace_condition: true,
+            dav_locks: true,
+            allow_competing_locks,
+            ignore_missing_lock,
+            lock_returns_ok,
+            ..Behavior::default()
+        })
+        .await;
+        let remote = bind(&dav);
+        let candidate = identity(DatasetId::new());
+        let result = remote
+            .publish(
+                prepare_head(&remote, RemoteHead::NewTarget, candidate),
+                &verify,
+            )
+            .await;
+        assert_eq!(result, Err(ContractError::ConditionalWriteUnsupported));
+        assert_eq!(dav.head_puts(), 0);
+        let calls = dav.drain_calls();
+        assert!(
+            calls.iter().any(|call| call.method == "UNLOCK"),
+            "probe lock leaked"
+        );
+    }
+}
