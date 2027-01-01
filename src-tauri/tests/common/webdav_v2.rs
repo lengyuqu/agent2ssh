@@ -333,6 +333,17 @@ fn respond(state: &mut State, request: Request) -> Response {
             let Some(object) = state.objects.get(&path) else {
                 return Response::status(404);
             };
+            if matches!(state.behavior.tags, Tags::Strong)
+                && headers.get("if-none-match").map(String::as_str) == Some(object.tag.as_str())
+            {
+                return Response {
+                    status: 304,
+                    headers: format!("ETag: {}\r\n", object.tag),
+                    bytes: Vec::new(),
+                    omit_length: false,
+                    ..Response::default()
+                };
+            }
             let headers = match state.behavior.tags {
                 Tags::Strong => format!("ETag: {}\r\n", object.tag),
                 Tags::None => String::new(),

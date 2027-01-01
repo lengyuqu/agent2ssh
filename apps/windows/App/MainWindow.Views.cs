@@ -103,6 +103,8 @@ public sealed partial class MainWindow
     private TextBlock HighlightDetail => SettingsOverlayViewHost.HighlightDetail;
     private TextBlock HighlightStatus => SettingsOverlayViewHost.HighlightStatus;
     private StackPanel SettingsWebDavPane => SettingsOverlayViewHost.SettingsWebDavPane;
+    private ContentControl WebDavDatasetHost => SettingsOverlayViewHost.WebDavDatasetHost;
+    private Border WebDavDisconnectedCard => SettingsOverlayViewHost.WebDavDisconnectedCard;
     private TextBlock WebDavNotice => SettingsOverlayViewHost.WebDavNotice;
 
     // TerminalFilesViewHost forwarders

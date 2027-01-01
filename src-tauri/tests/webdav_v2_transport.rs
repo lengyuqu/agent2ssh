@@ -920,3 +920,160 @@ async fn fallback_checks_lock_exclusion_independently_of_http_conditions() {
         );
     }
 }
+
+#[tokio::test]
+async fn second_head_publish_reuses_verified_capability_without_reprobing() {
+    let server = Dav::start(Behavior::default()).await;
+    let remote = bind(&server);
+    let dataset_id = DatasetId::new();
+    let first = identity(dataset_id);
+    assert_eq!(
+        remote
+            .publish(prepare_head(&remote, RemoteHead::NewTarget, first), &verify)
+            .await
+            .unwrap(),
+        verified_head(first)
+    );
+    let first_calls = server.drain_calls();
+    assert!(first_calls
+        .iter()
+        .any(|call| call.path.contains(".a2ssh-v2-probe-")));
+
+    let observed = remote
+        .read_head(Some(dataset_id), &verify)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = identity(dataset_id);
+    assert_eq!(
+        remote
+            .publish(prepare_head(&remote, observed.head(), second), &verify)
+            .await
+            .unwrap(),
+        verified_head(second)
+    );
+    let second_calls = server.drain_calls();
+    assert!(
+        !second_calls
+            .iter()
+            .any(|call| call.path.contains(".a2ssh-v2-probe-")),
+        "expected cached HTTP precondition mode without reprobing"
+    );
+    let head_put = second_calls
+        .iter()
+        .find(|call| call.method == "PUT" && call.path.ends_with(HEAD_FILENAME))
+        .unwrap();
+    assert_eq!(
+        head_put.if_match.as_deref(),
+        observed.strong_etag.as_ref().map(|tag| tag.as_str())
+    );
+}
+
+#[tokio::test]
+async fn second_locked_publish_reuses_verified_dav_lock_without_reprobing() {
+    let server = Dav::start(Behavior {
+        ignore_replace_condition: true,
+        dav_locks: true,
+        ..Behavior::default()
+    })
+    .await;
+    let remote = bind(&server);
+    let dataset_id = DatasetId::new();
+    let first = identity(dataset_id);
+    assert_eq!(
+        remote
+            .publish(prepare_head(&remote, RemoteHead::NewTarget, first), &verify)
+            .await
+            .unwrap(),
+        verified_head(first)
+    );
+    let first_calls = server.drain_calls();
+    assert!(first_calls
+        .iter()
+        .any(|call| call.path.contains(".a2ssh-v2-probe-")));
+
+    let observed = remote
+        .read_head(Some(dataset_id), &verify)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = identity(dataset_id);
+    assert_eq!(
+        remote
+            .publish(prepare_head(&remote, observed.head(), second), &verify)
+            .await
+            .unwrap(),
+        verified_head(second)
+    );
+    let second_calls = server.drain_calls();
+    assert!(
+        !second_calls
+            .iter()
+            .any(|call| call.path.contains(".a2ssh-v2-probe-")),
+        "expected cached exclusive DAV lock mode without reprobing"
+    );
+    assert!(second_calls
+        .iter()
+        .any(|call| call.method == "LOCK" && call.path.ends_with(HEAD_FILENAME)));
+}
+
+#[tokio::test]
+async fn read_head_uses_if_none_match_and_304_while_revalidating_verifier_and_evicting_on_delete() {
+    let server = Dav::start(Behavior::default()).await;
+    let dataset_id = DatasetId::new();
+    let first = identity(dataset_id);
+    let first_bytes = encode(PackageKind::SyncHead {}, first, 1);
+    server.seed_head(first_bytes.clone());
+    let remote = bind(&server);
+
+    let initial = remote
+        .read_head(Some(dataset_id), &verify)
+        .await
+        .unwrap()
+        .unwrap();
+    let initial_etag = initial.strong_etag.clone().unwrap();
+    let first_calls = server.drain_calls();
+    assert_eq!(first_calls[0].if_none_match, None);
+
+    let cached = remote
+        .read_head(Some(dataset_id), &verify)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.bytes, first_bytes);
+    assert_eq!(cached.identity, first);
+    assert_eq!(cached.strong_etag.as_ref(), Some(&initial_etag));
+    let second_calls = server.drain_calls();
+    assert_eq!(
+        second_calls[0].if_none_match.as_deref(),
+        Some(initial_etag.as_str())
+    );
+
+    assert_eq!(
+        remote
+            .read_head(Some(DatasetId::new()), &verify)
+            .await
+            .err(),
+        Some(ContractError::TargetChanged)
+    );
+    server.drain_calls();
+
+    let updated = identity(dataset_id);
+    let updated_bytes = encode(PackageKind::SyncHead {}, updated, 2);
+    server.seed_head(updated_bytes.clone());
+    let refreshed = remote
+        .read_head(Some(dataset_id), &verify)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.bytes, updated_bytes);
+    assert_eq!(refreshed.identity, updated);
+    assert_ne!(refreshed.strong_etag.as_ref(), Some(&initial_etag));
+
+    server.remove_head();
+    assert_eq!(
+        remote.read_head(Some(dataset_id), &verify).await.err(),
+        Some(ContractError::RemoteMissing)
+    );
+    assert!(remote.read_head(None, &verify).await.unwrap().is_none());
+}

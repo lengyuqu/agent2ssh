@@ -13,14 +13,48 @@ struct WebDavDatasetView: View {
     var body: some View {
         SettingsScrollReader {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    configuration
-                    if store.config != nil {
-                        syncControls
-                        if store.isLocal { localHistory }
-                        history
+                VStack(alignment: .leading, spacing: 14) {
+                    GroupBox {
+                        status
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                    } label: {
+                        Text(L("同步状态"))
                     }
-                    status
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            configuration
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    } label: {
+                        Text(L("服务器与口令"))
+                    }
+                    if store.config != nil {
+                        GroupBox {
+                            syncControls
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        } label: {
+                            Text(L("同步与自动同步"))
+                        }
+                        if store.isLocal {
+                            GroupBox {
+                                localHistory
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(6)
+                            } label: {
+                                Text(L("本机自动备份"))
+                            }
+                        }
+                        GroupBox {
+                            history
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        } label: {
+                            Text(L("云端备份历史与恢复"))
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
@@ -155,7 +189,6 @@ struct WebDavDatasetView: View {
 
     private var syncControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider()
             if store.needsTargetReview {
                 Label(L("目标已变化，需要重新确认首次接入。"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
@@ -165,17 +198,32 @@ struct WebDavDatasetView: View {
                 .disabled(store.working || store.pending != nil)
                 .accessibilityIdentifier("webdav-v2-include-credentials")
             HStack {
-                Button(store.joined ? L("预览同步…") : L("预览首次接入…")) {
-                    Task { await store.prepare(store.primaryAction) }
+                if store.joined {
+                    Button(L("立即同步")) {
+                        Task { await store.syncNow() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canPreviewSync)
+                    .accessibilityIdentifier("webdav-v2-sync-now")
+                    Button(L("预览同步…")) {
+                        Task { await store.prepare(store.primaryAction) }
+                    }
+                    .disabled(!store.canPreviewSync)
+                    .accessibilityIdentifier("webdav-v2-preview")
+                } else {
+                    Button(L("预览首次接入…")) {
+                        Task { await store.prepare(store.primaryAction) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canPreviewSync)
+                    .accessibilityIdentifier("webdav-v2-preview")
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!store.canPreviewSync)
-                .accessibilityIdentifier("webdav-v2-preview")
                 Button(L("预览版本备份…")) { Task { await store.prepare(.createBackup) } }
                     .disabled(!store.canAct)
                     .accessibilityIdentifier("webdav-v2-create-backup")
             }
             if store.showsAuto {
+                Divider()
                 Toggle(L("本机 V2 自动同步"), isOn: Binding(
                     get: { store.autoEnabled }, set: { value in Task { await store.setAutomatic(value) } }))
                     .disabled(!store.canToggleAuto || store.automaticNeedsDeletionReview)
@@ -183,10 +231,25 @@ struct WebDavDatasetView: View {
                 Text(L("手动确认同步范围后可启用。启动、变更后和每隔 10 分钟检查，自动合并无冲突的变更。"))
                     .font(.caption).foregroundStyle(.secondary)
                 if store.automaticNeedsDeletionReview {
-                    Label(L("计划包含删除。自动同步已暂停，请预览并确认后继续。"),
-                          systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
-                        .accessibilityIdentifier("webdav-v2-auto-deletion-review")
+                    HStack {
+                        Label(L("计划包含删除。自动同步已暂停，请预览并确认后继续。"),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                            .accessibilityIdentifier("webdav-v2-auto-deletion-review")
+                        Spacer()
+                        Button(L("预览并确认…")) { Task { await store.prepare(.sync) } }
+                            .disabled(!store.canPreviewSync)
+                    }
+                } else if store.automaticPendingConflicts > 0 {
+                    HStack {
+                        Label(L("检测到 \(store.automaticPendingConflicts) 项同步冲突，请预览并处理。"),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                            .accessibilityIdentifier("webdav-v2-auto-conflicts")
+                        Spacer()
+                        Button(L("处理冲突…")) { Task { await store.prepare(.sync) } }
+                            .disabled(!store.canPreviewSync)
+                    }
                 }
                 if store.automaticRequested && !store.autoEnabled {
                     Button(L("关闭自动同步")) { Task { await store.setAutomatic(false) } }
@@ -198,8 +261,6 @@ struct WebDavDatasetView: View {
 
     private var localHistory: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            Text(L("本机自动备份")).font(.headline)
             Text(L("同步有变更时先在本机备份。恢复前可预览差异，确认后暂停自动同步，云端不变。"))
                 .font(.caption).foregroundStyle(.secondary)
             Button(L("读取本机历史")) {
@@ -257,7 +318,6 @@ struct WebDavDatasetView: View {
 
     private var history: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider()
             HStack {
                 Button(L("读取备份历史")) { Task { await store.loadBackups() } }
                     .disabled(!store.canAct)
@@ -334,17 +394,25 @@ struct WebDavDatasetView: View {
 
     private var status: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Divider()
             HStack {
+                if let live = store.status {
+                    Text(live.title)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(statusTint(live.state).opacity(0.14), in: Capsule())
+                        .foregroundStyle(statusTint(live.state))
+                        .accessibilityIdentifier("webdav-v2-status")
+                }
+                Spacer()
+                if store.working { ProgressView().controlSize(.small) }
                 Button(L("刷新状态")) { Task { await store.reload() } }
                     .disabled(store.working)
                     .accessibilityIdentifier("webdav-v2-refresh")
-                if store.working { ProgressView().controlSize(.small) }
             }
             NoticeLineView(text: store.error, error: true, identifier: "webdav-v2-error")
             NoticeLineView(text: store.notice, error: false, identifier: "webdav-v2-notice")
             if let live = store.status {
-                Text(live.title).accessibilityIdentifier("webdav-v2-status")
                 pendingCounts(live.remaining)
             }
             if let receipt = store.receipt {
@@ -451,6 +519,15 @@ struct WebDavDatasetView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func statusTint(_ state: String) -> Color {
+        switch state {
+        case "in_sync": .green
+        case "conflict", "target_changed", "outcome_unknown", "needs_credentials", "locked", "partial": .orange
+        case "recovery_required", "unsupported": .red
+        default: .accentColor
+        }
     }
 
     private static func uuid(_ value: String) -> UUID? {

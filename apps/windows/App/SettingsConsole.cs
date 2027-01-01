@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     private readonly System.Collections.Generic.Dictionary<string, FrameworkElement> preferencePanes = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, object> hookedInputs = new();
 
-    internal bool IsSettingsCloseBlocked() => editDialogOpen || managementDialogSubmitting;
+    internal bool IsSettingsCloseBlocked() => editDialogOpen || managementDialogSubmitting || localWebDavPanel?.IsBusy == true;
 
     internal double RasterizationScale => Root.XamlRoot?.RasterizationScale ?? 1.0;
 
@@ -225,7 +225,7 @@ public sealed partial class MainWindow
             case "security": _ = LoadRedact(source); break;
             case "notifications" when webhookConfig == null: _ = LoadWebhook(source); break;
             case "terminal": _ = LoadHighlight(source); break;
-            case "webdav": PaintWebDav(); break;
+            case "webdav": PaintWebDav(); _ = EnsureLocalWebDavLoaded(source); break;
             case "config": PaintConfig(); _ = LoadSnapshots(source); break;
         }
     }

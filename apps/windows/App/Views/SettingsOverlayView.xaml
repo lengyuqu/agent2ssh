@@ -152,7 +152,7 @@
                             <Button x:Name="Config" x:FieldModifier="internal" Content="配置与快照"
                                     Click="ShowConfig" Style="{StaticResource SettingsSegmentButtonStyle}"
                                     AutomationProperties.AutomationId="SettingsConfigTab"/>
-                            <Button x:Name="WebDav" x:FieldModifier="internal" Content="WebDAV 备份"
+                            <Button x:Name="WebDav" x:FieldModifier="internal" Content="WebDAV 同步"
                                     Click="ShowWebDav" Style="{StaticResource SettingsSegmentButtonStyle}"
                                     AutomationProperties.AutomationId="SettingsWebDavTab"/>
                         </StackPanel>
@@ -943,15 +943,35 @@
                     </StackPanel>
 
                     <!-- Synchronization and destructive replacement are separate operations. -->
-                    <StackPanel x:Name="SettingsWebDavPane" x:FieldModifier="internal" Spacing="16" Visibility="Collapsed"
+                    <StackPanel x:Name="SettingsWebDavPane" x:FieldModifier="internal" Spacing="20" Visibility="Collapsed"
                                 AutomationProperties.AutomationId="SettingsWebDavPane">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="WebDAV V2 同步与备份…" Click="OpenWebDavDatasetClick"
-                                    Style="{StaticResource SettingsPrimaryButtonStyle}" AutomationProperties.AutomationId="WebDavV2Open"/>
-                        </StackPanel>
-                        <TextBlock x:Name="WebDavNotice" x:FieldModifier="internal" TextWrapping="Wrap"
-                                   AutomationProperties.AutomationId="WebDavNotice"/>
-                        <TextBlock Text="在同步与备份中核对目标和范围、启用自动同步，或预览恢复本机历史版本。" TextWrapping="Wrap"/>
+                        <ContentControl x:Name="WebDavDatasetHost" x:FieldModifier="internal"
+                                        HorizontalContentAlignment="Stretch" Visibility="Collapsed"/>
+                        <Border x:Name="WebDavDisconnectedCard" x:FieldModifier="internal"
+                                Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel>
+                                <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <Border Width="24" Height="24" CornerRadius="6"
+                                                Background="#0284C7" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE895;" FontSize="12" Foreground="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      AutomationProperties.AccessibilityView="Raw"/>
+                                        </Border>
+                                        <TextBlock Text="WebDAV V2 同步" FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel Padding="16,14" Spacing="6">
+                                    <TextBlock x:Name="WebDavNotice" x:FieldModifier="internal"
+                                               FontSize="12.5" Foreground="{StaticResource Text2Brush}"
+                                               TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="WebDavNotice"/>
+                                    <TextBlock FontSize="12" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                               Text="连接本机服务后，可在此配置 WebDAV V2 端到端加密同步、查看差异预览、管理本机与云端备份。"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

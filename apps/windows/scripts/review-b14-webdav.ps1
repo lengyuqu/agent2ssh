@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 <# pwsh -STA -File review-b14-webdav.ps1 -Package <folder> -OutputDirectory <evidence>
    Use -MemoryCheck to review paging separately.
    -V2Check drives the V2 preview, lost-reply readback and backup flow. #>
@@ -141,7 +141,7 @@ function Open-SyncSettings {
     $nav = Ui SettingsNav_configSync
     $nav.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Click SettingsWebDavTab
-    Await { (Ui WebDavV2Open).Current.IsEnabled } "WebDAV settings unavailable."
+    Await { (Ui WebDavV2Refresh).Current.IsEnabled } "WebDAV settings unavailable."
 }
 function Test-ContextPages {
     $alias = 'b14-webdav-fixture-host'
@@ -200,58 +200,57 @@ function Test-V2Ui {
     $null = Api '/webdav/v2/config' PUT @{ enabled=$true; url=$davUrl; username='davuser'; remote_path=$v2Head;
         password=$httpPassword; sync_password=$syncPassword } $health.instance_id
     Open-SyncSettings
-    function Text-V2([string]$id) { if ($element = Ui $id -Popup) { $element.Current.Name } }
+    function Text-V2([string]$id) { if ($element = Ui $id) { $element.Current.Name } }
     function V2-Writes { @((Dav-State).requests | Where-Object { $_[0] -ceq 'PUT' -and $_[1] -ceq "/$v2Head" }) }
-    Click WebDavV2Open
-    Await { (Text-V2 WebDavV2Target) -like "*$v2Head*" } 'The V2 dialog did not show the saved target.'
+    Await { (Text-V2 WebDavV2Target) -like "*$v2Head*" } 'The V2 panel did not show the saved target.'
     $targetText = Text-V2 WebDavV2Target
     Check (!$targetText.Contains($httpPassword) -and !$targetText.Contains($syncPassword)) 'V2 target displayed a password.'
-    Click WebDavV2Plan -Popup
+    Click WebDavV2Plan
     Await { (Text-V2 WebDavV2Preview) -like '*发布*拟删除*' } 'The V2 diff preview was missing.'
     Check (@(V2-Writes).Count -eq 0) 'A preview wrote a WebDAV head.'
-    Click CloseButton -Popup
-    Await { !(Ui WebDavV2Dialog -Popup) } 'The preview did not close.'
+    Click WebDavV2CancelPreview
+    Await { !(Visible WebDavV2Preview) } 'The preview did not clear.'
     Check (@(V2-Writes).Count -eq 0) 'Cancel submitted a V2 operation.'
     Pass 'v2-preview-and-cancel'
 
-    Click WebDavV2Open
-    Click WebDavV2Plan -Popup
+    Click WebDavV2Plan
     $null = Relay set @{ rules = @{ '/webdav/v2/apply' = @{ mode='drop'; method='POST'; times=1; exact=$true } } }
-    Click WebDavV2Apply -Popup
+    Click WebDavV2Apply
     Await { (Text-V2 WebDavV2Pending) -like '*操作*回查*' } 'Missing operation ID after dropping the V2 apply reply.'
     Await { @(V2-Writes).Count -eq 1 } 'V2 join did not publish a single head.'
-    $section = Ui WebDavV2Operations -Popup
+    $section = Ui WebDavV2Operations
     $section.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Click WebDavV2Lookup -Popup
+    Click WebDavV2Lookup
     Await { (Text-V2 WebDavV2Status) -like '*已完成*已验证同步头*' } 'The V2 operation receipt did not resolve.'
     Check (@((Relay stats).requests | Where-Object { $_.method -ceq 'POST' -and $_.path -ceq '/webdav/v2/apply' }).Count -eq 1 -and
         @(V2-Writes).Count -eq 1) 'Readback resubmitted V2 apply.'
     Pass 'v2-lost-apply-reply-resolved-by-id'
 
-    $selector = Ui WebDavV2Action -Popup
+    $selector = Ui WebDavV2Action
     $selector.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $option = Ui WebDavV2Option-create_backup -Popup
+    $option = Ui WebDavV2Option-create_backup
     $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Click WebDavV2Plan -Popup
-    Click WebDavV2Apply -Popup
+    Click WebDavV2Plan
+    Click WebDavV2Apply
     Await { (Text-V2 WebDavV2Status) -like '*已验证备份*备份 ID*' } 'The V2 backup was not confirmed.'
     $backup = @( (Api '/webdav/v2/backups' GET $null $health.instance_id).backups ) | Select-Object -First 1
     Check ($backup.backup_id) 'No backup was returned by the history API.'
-    $history = Ui WebDavV2History -Popup
+    $history = Ui WebDavV2History
     $history.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Click WebDavV2LoadBackups -Popup
+    Click WebDavV2LoadBackups
     Await { (Text-V2 WebDavV2Status) -like '*已读取*1*备份*' } 'Backup history did not show the new item.'
-    $source = Ui WebDavV2SourceId -Popup
+    $source = Ui WebDavV2SourceId
     $source.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($backup.backup_id)
-    Click WebDavV2Download -Popup
+    Click WebDavV2Download
     Await { (Text-V2 WebDavV2DownloadState) -like '*已验证下载*' } 'The selected V2 backup was not verified.'
-    Click WebDavV2Plan -Popup
+    Click WebDavV2Plan
     Await { (Text-V2 WebDavV2Preview) -like '*下载 ID*' } 'Restore did not use the specified download.'
-    Click WebDavV2Apply -Popup
+    Click WebDavV2Apply
     Await { (Text-V2 WebDavV2Status) -like '*已完成*云端：无需写入*' } 'Scoped V2 restore was not confirmed.'
     Check (@(V2-Writes).Count -eq 1) 'Backup or restore replaced the V2 head.'
     Pass 'v2-backup-history-and-specific-download-restore'
-    Click CloseButton -Popup
+    Await { (Ui WebDavV2Refresh).Current.IsEnabled } 'WebDAV panel did not become idle before closing.'
+    Close-ReviewSettings $window
 }
 function Test-Ui {
     $app = Start-Fixture $appExe @() $relayAddress

@@ -6092,3 +6092,12 @@
 "本机版本" = "Local version";
 "本机版本 · %@" = "Local version · %@";
 "使用备份版本" = "Use backup version";
+"已是最新，无待同步变更。" = "Already up to date. No changes to sync.";
+"立即同步" = "Sync Now";
+"预览并确认…" = "Preview & Confirm…";
+"检测到 %@ 项同步冲突，请预览并处理。" = "Detected %@ sync conflicts. Preview to resolve.";
+"处理冲突…" = "Resolve Conflicts…";
+"同步状态" = "Sync Status";
+"服务器与口令" = "Server & Passphrase";
+"同步与自动同步" = "Sync & Automatic Sync";
+"云端备份历史与恢复" = "Cloud Backup History & Restore";

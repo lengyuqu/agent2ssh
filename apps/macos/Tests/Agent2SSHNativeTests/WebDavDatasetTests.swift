@@ -11,6 +11,7 @@ final class DatasetFixture: WebDavDatasetService {
     var path = "dataset-v2/test/head.a2ssh-v2"
     var work = true
     var deletions = 0
+    var needsCredentials = 1
     var showConflict = false
     var applyStatus: WebDavDatasetReceipt.Status = .completed
     var dropApply = false
@@ -57,7 +58,7 @@ final class DatasetFixture: WebDavDatasetService {
         return .init(planId: UUID(), operation: request.operation, expectedTarget: target, datasetId: datasetID,
                      scope: request.scope, createdAt: "", expiresAt: "",
                      changes: .init(received: work ? 1 : 0, published: 0, merged: 0, unchanged: 1,
-                                    conflicts: conflicts.count, needsCredentials: 1, needsConfirmation: 0, deletions: deletions),
+                                    conflicts: conflicts.count, needsCredentials: needsCredentials, needsConfirmation: 0, deletions: deletions),
                      conflicts: conflicts)
     }
 
@@ -495,6 +496,55 @@ struct WebDavDatasetTests {
             #expect(store.pending == nil)
             #expect(service.undos.map(\.operationId) == [id, id])
             #expect(id == service.sent.last?.operationId)
+        }
+    }
+
+    @Test func syncNowAutoAppliesSafeChangesAndOpensPreviewWhenNeeded() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            service.needsCredentials = 0
+
+            // Initial join always previews instead of auto-applying.
+            await store.syncNow()
+            #expect(store.preview?.plan.operation == .join)
+            #expect(service.sent.isEmpty)
+            await store.applyPreview(try #require(store.preview?.id))
+            #expect(store.joined)
+            #expect(service.sent.count == 1)
+
+            // No-op incremental sync reports up to date without opening preview or applying.
+            service.work = false
+            await store.syncNow()
+            #expect(store.preview == nil)
+            #expect(service.sent.count == 1)
+            #expect(store.notice == L("已是最新，无待同步变更。"))
+
+            // Safe incremental sync applies directly without opening preview.
+            service.work = true
+            await store.syncNow()
+            #expect(store.preview == nil)
+            #expect(service.sent.count == 2)
+
+            // Deletion opens preview instead of applying silently.
+            service.deletions = 1
+            await store.syncNow()
+            #expect(store.preview?.plan.operation == .sync)
+            #expect(service.sent.count == 2)
+            store.cancelConfirmations()
+
+            // Conflict opens preview and surfaces pending conflict count in auto-sync state.
+            service.deletions = 0
+            service.work = false
+            service.showConflict = true
+            await store.syncNow()
+            #expect(store.preview?.plan.operation == .sync)
+            #expect(service.sent.count == 2)
+            store.cancelConfirmations()
+            await store.setAutomatic(true)
+            await store.runAutomatic()
+            #expect(store.automaticPendingConflicts == 1)
         }
     }
 }

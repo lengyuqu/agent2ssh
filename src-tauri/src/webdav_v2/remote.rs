@@ -2,7 +2,11 @@
 //! particular uncertain write. Durable operation storage and local application
 //! belong to the caller.
 
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -14,7 +18,123 @@ use super::contract::{
     ExpectedTarget, OperationId, PackageKind, RemoteHead, RemoteProgress, StrongEtag,
     BACKUP_DIRECTORY, ENVELOPE_MAGIC, MAX_PACKAGE_BYTES,
 };
-use super::transport::{status_error, HttpTransport, RemoteObject, WriteCondition};
+use super::transport::{status_error, ConditionalGet, HttpTransport, RemoteObject, WriteCondition};
+
+type CacheKey = (ConfigSpaceId, String, String);
+
+const HEAD_CACHE_CAPACITY: usize = 8;
+const CAPABILITY_CACHE_CAPACITY: usize = 16;
+const CAPABILITY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone)]
+struct CachedHead {
+    etag: StrongEtag,
+    bytes: Vec<u8>,
+    stored_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum VerifiedWriteMode {
+    HttpPreconditions,
+    ExclusiveDavLock,
+}
+
+#[derive(Clone, Copy)]
+enum BackupConditionMode {
+    Absent,
+    FreshBackup,
+}
+
+fn head_cache() -> &'static Mutex<HashMap<CacheKey, CachedHead>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CachedHead>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn write_capability_cache() -> &'static Mutex<HashMap<CacheKey, (VerifiedWriteMode, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, (VerifiedWriteMode, Instant)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn backup_condition_cache() -> &'static Mutex<HashMap<CacheKey, (BackupConditionMode, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, (BackupConditionMode, Instant)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_get_head(key: &CacheKey) -> Option<(StrongEtag, Vec<u8>)> {
+    let map = head_cache().lock().ok()?;
+    map.get(key)
+        .map(|entry| (entry.etag.clone(), entry.bytes.clone()))
+}
+
+fn cache_put_head(key: CacheKey, etag: StrongEtag, bytes: Vec<u8>) {
+    if let Ok(mut map) = head_cache().lock() {
+        if map.len() >= HEAD_CACHE_CAPACITY && !map.contains_key(&key) {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, value)| value.stored_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(
+            key,
+            CachedHead {
+                etag,
+                bytes,
+                stored_at: Instant::now(),
+            },
+        );
+    }
+}
+
+fn cache_remove_head(key: &CacheKey) {
+    if let Ok(mut map) = head_cache().lock() {
+        map.remove(key);
+    }
+}
+
+fn cache_get_timed<T: Copy>(
+    cache: &Mutex<HashMap<CacheKey, (T, Instant)>>,
+    key: &CacheKey,
+) -> Option<T> {
+    let mut map = cache.lock().ok()?;
+    let (value, stored_at) = *map.get(key)?;
+    if stored_at.elapsed() >= CAPABILITY_CACHE_TTL {
+        map.remove(key);
+        return None;
+    }
+    Some(value)
+}
+
+fn cache_put_timed<T: Copy>(
+    cache: &Mutex<HashMap<CacheKey, (T, Instant)>>,
+    key: CacheKey,
+    value: T,
+) {
+    if let Ok(mut map) = cache.lock() {
+        let now = Instant::now();
+        map.retain(|_, (_, stored_at)| now.duration_since(*stored_at) < CAPABILITY_CACHE_TTL);
+        if map.len() >= CAPABILITY_CACHE_CAPACITY && !map.contains_key(&key) {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, stored_at))| *stored_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(key, (value, now));
+    }
+}
+
+fn cache_remove_timed<T: Copy>(cache: &Mutex<HashMap<CacheKey, (T, Instant)>>, key: &CacheKey) {
+    if let Ok(mut map) = cache.lock() {
+        map.remove(key);
+    }
+}
 
 type Verify<'a> = dyn Fn(&[u8], PackageKind, Option<DatasetId>) -> Result<PackageIdentity, ContractError>
     + Sync
@@ -147,13 +267,43 @@ impl Remote {
         expected_dataset: Option<DatasetId>,
         verify: &Verify<'_>,
     ) -> Result<Option<VerifiedObject>, ContractError> {
-        match self.http.get(&self.head).await? {
-            Some(object) => {
-                let kind = PackageKind::SyncHead {};
-                Ok(Some(verified(object, kind, expected_dataset, verify)?))
+        let key = self.head_cache_key();
+        let cached = cache_get_head(&key);
+        match self
+            .http
+            .get_conditional(&self.head, cached.as_ref().map(|(tag, _)| tag))
+            .await?
+        {
+            ConditionalGet::NotModified => {
+                let (etag, bytes) = cached.ok_or(ContractError::Unreachable)?;
+                let object = RemoteObject {
+                    bytes,
+                    strong_etag: Some(etag),
+                };
+                Ok(Some(verified(
+                    object,
+                    PackageKind::SyncHead {},
+                    expected_dataset,
+                    verify,
+                )?))
             }
-            None if expected_dataset.is_some() => Err(ContractError::RemoteMissing),
-            None => Ok(None),
+            ConditionalGet::Found(object) => {
+                let checked = verified(object, PackageKind::SyncHead {}, expected_dataset, verify)?;
+                if let Some(tag) = checked.strong_etag.clone() {
+                    cache_put_head(key, tag, checked.bytes.clone());
+                } else {
+                    cache_remove_head(&key);
+                }
+                Ok(Some(checked))
+            }
+            ConditionalGet::NotFound => {
+                cache_remove_head(&key);
+                if expected_dataset.is_some() {
+                    Err(ContractError::RemoteMissing)
+                } else {
+                    Ok(None)
+                }
+            }
         }
     }
 
@@ -394,15 +544,17 @@ impl Remote {
         let PreparedPublication { record, bytes } = prepared;
         self.check_record(&record, false)?;
         let url = self.object_url(record.kind)?;
+        let cap_key = self.collection_cache_key();
+        let mut backup_cache_key = None;
         let condition = if let Some(prior_head) = &record.prior_head {
             let condition = self.check_head(prior_head, verify_current).await?;
             if matches!(prior_head, RecordedHead::NewTarget) {
                 self.ensure_collections(&self.head).await?;
             }
-            match self.probe().await? {
-                ConditionalWrites::Supported => (),
-                ConditionalWrites::Unsupported if self.lock_supported().await? => {
-                    return self
+            match cache_get_timed(write_capability_cache(), &cap_key) {
+                Some(VerifiedWriteMode::HttpPreconditions) => condition,
+                Some(VerifiedWriteMode::ExclusiveDavLock) => {
+                    let result = self
                         .publish_locked(
                             &record,
                             prior_head,
@@ -412,16 +564,52 @@ impl Remote {
                             check_current,
                         )
                         .await;
+                    if result == Err(ContractError::ConditionalWriteUnsupported) {
+                        cache_remove_timed(write_capability_cache(), &cap_key);
+                    }
+                    return result;
                 }
-                _ => return Err(ContractError::ConditionalWriteUnsupported),
+                None => match self.probe().await? {
+                    ConditionalWrites::Supported => {
+                        cache_put_timed(
+                            write_capability_cache(),
+                            cap_key.clone(),
+                            VerifiedWriteMode::HttpPreconditions,
+                        );
+                        condition
+                    }
+                    ConditionalWrites::Unsupported if self.lock_supported().await? => {
+                        cache_put_timed(
+                            write_capability_cache(),
+                            cap_key.clone(),
+                            VerifiedWriteMode::ExclusiveDavLock,
+                        );
+                        let result = self
+                            .publish_locked(
+                                &record,
+                                prior_head,
+                                bytes,
+                                verify_current,
+                                verify_candidate,
+                                check_current,
+                            )
+                            .await;
+                        if result == Err(ContractError::ConditionalWriteUnsupported) {
+                            cache_remove_timed(write_capability_cache(), &cap_key);
+                        }
+                        return result;
+                    }
+                    _ => return Err(ContractError::ConditionalWriteUnsupported),
+                },
             }
-            condition
         } else {
             if self.http.get(&url).await?.is_some() {
                 return Err(ContractError::RemoteChanged);
             }
             self.ensure_collections(&url).await?;
-            self.backup_condition(&url).await?
+            let (mode, key) = self.backup_condition(&url).await?;
+            backup_cache_key = Some(key);
+            mode
         };
         check_current()?;
         let status = match self.http.put(&url, bytes, condition).await {
@@ -449,7 +637,14 @@ impl Remote {
             | StatusCode::PAYLOAD_TOO_LARGE => Err(status_error(status)),
             StatusCode::BAD_REQUEST
             | StatusCode::METHOD_NOT_ALLOWED
-            | StatusCode::NOT_IMPLEMENTED => Err(ContractError::ConditionalWriteUnsupported),
+            | StatusCode::NOT_IMPLEMENTED => {
+                if record.prior_head.is_some() {
+                    cache_remove_timed(write_capability_cache(), &cap_key);
+                } else if let Some(key) = backup_cache_key {
+                    cache_remove_timed(backup_condition_cache(), &key);
+                }
+                Err(ContractError::ConditionalWriteUnsupported)
+            }
             _ => Ok(record.unknown()),
         }
     }
@@ -573,7 +768,23 @@ impl Remote {
         result
     }
 
-    async fn backup_condition(&self, url: &Url) -> Result<WriteCondition, ContractError> {
+    async fn backup_condition(
+        &self,
+        url: &Url,
+    ) -> Result<(WriteCondition, CacheKey), ContractError> {
+        let dir = join(url, "./")?;
+        let key = (
+            self.config_space_id,
+            dir.as_str().to_owned(),
+            self.target.username.clone(),
+        );
+        if let Some(mode) = cache_get_timed(backup_condition_cache(), &key) {
+            let condition = match mode {
+                BackupConditionMode::Absent => WriteCondition::Absent,
+                BackupConditionMode::FreshBackup => WriteCondition::FreshBackup,
+            };
+            return Ok((condition, key));
+        }
         let probe = probe_url(url)?;
         let result = self
             .http
@@ -598,9 +809,19 @@ impl Remote {
             if self.http.get(url).await?.is_some() {
                 return Err(ContractError::RemoteChanged);
             }
-            Ok(WriteCondition::FreshBackup)
+            cache_put_timed(
+                backup_condition_cache(),
+                key.clone(),
+                BackupConditionMode::FreshBackup,
+            );
+            Ok((WriteCondition::FreshBackup, key))
         } else {
-            Ok(WriteCondition::Absent)
+            cache_put_timed(
+                backup_condition_cache(),
+                key.clone(),
+                BackupConditionMode::Absent,
+            );
+            Ok((WriteCondition::Absent, key))
         }
     }
 
@@ -663,10 +884,34 @@ impl Remote {
             return record.unknown();
         };
         if record.matches_exact(&object.bytes, verify) {
+            if record.kind == (PackageKind::SyncHead {}) {
+                let key = self.head_cache_key();
+                if let Some(tag) = object.strong_etag {
+                    cache_put_head(key, tag, object.bytes);
+                } else {
+                    cache_remove_head(&key);
+                }
+            }
             record.verified()
         } else {
             record.unknown()
         }
+    }
+
+    fn head_cache_key(&self) -> CacheKey {
+        (
+            self.config_space_id,
+            self.head.as_str().to_owned(),
+            self.target.username.clone(),
+        )
+    }
+
+    fn collection_cache_key(&self) -> CacheKey {
+        (
+            self.config_space_id,
+            self.collection.as_str().to_owned(),
+            self.target.username.clone(),
+        )
     }
 
     fn check_record(&self, record: &PublicationRecord, query: bool) -> Result<(), ContractError> {

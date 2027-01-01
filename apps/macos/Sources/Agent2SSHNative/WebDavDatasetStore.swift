@@ -71,6 +71,7 @@ final class WebDavDatasetStore {
     private(set) var pending: Pending?
     private(set) var includeCredentials = true
     private(set) var automaticNeedsDeletionReview = false
+    private(set) var automaticPendingConflicts = 0
     private(set) var palettePreviewID: UUID?
     @ObservationIgnored private var consumedPalettePreview: UUID?
 
@@ -188,6 +189,7 @@ final class WebDavDatasetStore {
         enrollment = nil
         includeCredentials = true
         automaticNeedsDeletionReview = false
+        automaticPendingConflicts = 0
         palettePreviewID = nil
     }
 
@@ -236,6 +238,7 @@ final class WebDavDatasetStore {
             localHistory = nil
             download = nil
             receipt = nil
+            automaticPendingConflicts = 0
             cancelConfirmations()
         }
         unconfigured = false
@@ -292,6 +295,7 @@ final class WebDavDatasetStore {
             throw Issue.targetChanged
         }
         status = latest
+        automaticPendingConflicts = latest.remaining.conflicts
         if latest.state == "target_changed" || latest.state == "unconfigured" {
             disableAutomatic()
         } else if latest.state == "outcome_unknown" || latest.state == "recovery_required" {
@@ -458,6 +462,7 @@ final class WebDavDatasetStore {
         localHistory = nil
         receipt = reply
         status = nil
+        automaticPendingConflicts = reply.remaining.conflicts
         if reply.status.needsLookup {
             autoPaused = true
         } else if operation != nil {
@@ -627,6 +632,7 @@ final class WebDavDatasetStore {
 
     private func disableAutomatic() {
         automaticNeedsDeletionReview = false
+        automaticPendingConflicts = 0
         guard var enrollment, enrollment.automatic else { return }
         enrollment.automatic = false
         saveEnrollment(enrollment)
@@ -649,6 +655,29 @@ final class WebDavDatasetStore {
         } catch { report(error, current: current) }
     }
 
+    func syncNow() async {
+        guard canPreviewSync, let target = config?.expectedTarget,
+              let (service, current) = begin() else { return }
+        defer { finish(current) }
+        do {
+            let plan = try await makePlan(primaryAction, target: target, scope: selectedScope,
+                                          using: service, current: current)
+            guard current == epoch, available else { return }
+            if !plan.changes.hasWork && !plan.changes.pending.hasItems {
+                receipt = nil
+                automaticPendingConflicts = 0
+                notice = L("已是最新，无待同步变更。")
+                try await readStatus(target, using: service, current: current)
+            } else if joined && plan.operation == .sync && plan.changes.deletions == 0
+                && plan.conflicts.isEmpty && plan.changes.pending.needsCredentials == 0
+                && plan.changes.pending.needsConfirmation == 0 {
+                try await apply(plan, choices: [:], using: service, current: current)
+            } else {
+                preview = .init(plan: plan)
+            }
+        } catch { report(error, current: current) }
+    }
+
     func runAutomatic() async {
         guard autoReady, let target = config?.expectedTarget,
               let (service, current) = begin() else { return }
@@ -660,10 +689,12 @@ final class WebDavDatasetStore {
             if plan.changes.deletions > 0 {
                 receipt = nil
                 automaticNeedsDeletionReview = true
+                automaticPendingConflicts = plan.changes.pending.conflicts
             } else if plan.changes.hasWork {
                 try await apply(plan, choices: [:], using: service, current: current)
             } else {
                 receipt = nil
+                automaticPendingConflicts = plan.changes.pending.conflicts
                 notice = plan.changes.pending.hasItems
                     ? L("自动检查完成。仍有项目待处理。") : L("自动检查完成，无变更。")
                 try await readStatus(target, using: service, current: current)

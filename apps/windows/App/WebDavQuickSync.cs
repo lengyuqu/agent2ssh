@@ -1,52 +1,24 @@
-using System;
-using System.Net;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
-
 namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
     internal bool WebDavQuickSyncBusy { get; private set; }
 
-    internal async void OpenWebDavQuickSync()
+    internal void OpenWebDavQuickSync()
     {
-        if (closed || exiting || closeDialog || WebDavQuickSyncBusy) return;
+        if (closed || exiting || closeDialog) return;
         ClosePalette();
-        if (WebDavOperationBusy || editDialogOpen || gateDialog != null)
+        if (editDialogOpen || gateDialog != null)
         {
-            ReportWebDavQuickSync("请先完成当前操作，再打开 WebDAV 立即同步。");
+            ReportWebDavQuickSync("请先完成当前操作，再打开 WebDAV 同步。");
             return;
         }
-        if (client is not { Endpoint.IsLoopback: true } source)
+        if (client is not { Endpoint.IsLoopback: true })
         {
-            ReportWebDavQuickSync("请连接本机 daemon 后使用 WebDAV 立即同步。", openSettings: client == null);
+            ReportWebDavQuickSync("请连接本机 daemon 后使用 WebDAV 同步。", openSettings: true);
             return;
         }
-
-        WebDavQuickSyncBusy = true;
-        PaintWebDav();
-        var lifecycle = review?.Token ?? CancellationToken.None;
-        int generation = webDavRead;
-        bool Current() => !closed && !exiting && !closeDialog && client == source &&
-            webDavRead == generation && !lifecycle.IsCancellationRequested;
-        try
-        {
-            var health = await source.ReadLocalMonitorHealth(lifecycle);
-            if (!Current()) return;
-            var route = await source.BindLocalDataset(lifecycle, health);
-            if (Current()) await ShowLocalDataset(source, route, Current, lifecycle);
-        }
-        catch (Exception error)
-        {
-            if (Current()) ReportWebDavQuickSync(DatasetModel.Error(error));
-        }
-        finally
-        {
-            WebDavQuickSyncBusy = false;
-            if (Current()) PaintWebDav();
-        }
+        OpenSettings("webdav");
     }
 
     private void ReportWebDavQuickSync(string notice, bool openSettings = false)
@@ -56,6 +28,6 @@ public sealed partial class MainWindow
         SetStatusMessage(notice);
         if (!remotePage && !TerminalContentVisible && !settingsOpen) WorkspaceHostNotice.Text = notice;
         autoBackupNotice = notice;
-        ShowText(WebDavNotice, notice);
+        PaintAutoBackup();
     }
 }

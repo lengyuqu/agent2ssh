@@ -21,6 +21,8 @@ public sealed partial class MainWindow
     private AutoBackupProfile? autoBackupProfile;
     private AutoBackupPreference autoBackupPreference = AutoBackupPreference.Off;
     private string? autoBackupNotice, autoBackupStorageError;
+    private bool autoBackupNeedsDeletionReview;
+    private int autoBackupConflictCount;
     internal bool AutoBackupBusy { get; private set; }
     private bool WebDavSyncUnknown => autoBackupSource is { } source &&
         new DatasetJournal(source.BackupConfigDirectory).HasUnresolvedOperation();
@@ -55,6 +57,8 @@ public sealed partial class MainWindow
         autoBackupSource = null;
         autoSchedule.Configure(false);
         autoBackupNotice = null;
+        autoBackupNeedsDeletionReview = false;
+        autoBackupConflictCount = 0;
         if (source != null)
         {
             autoBackupProfile = null;
@@ -100,6 +104,8 @@ public sealed partial class MainWindow
                 !(current.Scope ?? []).SequenceEqual(autoBackupPreference.Scope ?? []))
             {
                 autoBackupNotice = null;
+                autoBackupNeedsDeletionReview = false;
+                autoBackupConflictCount = 0;
             }
             AdoptAutoBackupPreference(current);
         }
@@ -122,11 +128,26 @@ public sealed partial class MainWindow
         autoSchedule.Configure(false);
     }
 
+    internal void ClearAutoBackupAttention(bool resumeIfScheduled)
+    {
+        autoBackupNeedsDeletionReview = false;
+        autoBackupConflictCount = 0;
+        if (resumeIfScheduled && autoBackupPreference.Scheduled)
+            autoSchedule.Note("确认后恢复");
+        PaintAutoBackup();
+    }
+
     private void PaintAutoBackup()
     {
         var text = autoBackupStorageError ?? autoBackupNotice ??
             (autoBackupPreference.Scheduled ? "自动同步已开启" : "自动同步已关闭");
-        ShowText(WebDavNotice, text);
+        if (localWebDavPanel != null)
+        {
+            localWebDavPanel.SetAutoBackupNotice(text);
+            localWebDavPanel.SetAutoBackupAttention(autoBackupNeedsDeletionReview, autoBackupConflictCount);
+        }
+        else
+            ShowText(WebDavNotice, text);
     }
 
     private async void AutoBackupTick(DispatcherQueueTimer sender, object args)
@@ -134,7 +155,8 @@ public sealed partial class MainWindow
         var interval = autoSchedule.NextTick;
         if (sender.Interval != interval) sender.Interval = interval;
         if (closed || exiting || closeDialog) return;
-        if (!WebDavOperationBusy && AutoBackupCanRead && (!editDialogOpen || refreshSyncedContext != null) && gateDialog == null &&
+        if (!WebDavOperationBusy && !HasWebDavDraft && !autoBackupNeedsDeletionReview &&
+            AutoBackupCanRead && (!editDialogOpen || refreshSyncedContext != null) && gateDialog == null &&
             autoSchedule.Take() is { } reason)
         {
             await RunAutoBackup(reason);
@@ -175,7 +197,15 @@ public sealed partial class MainWindow
         finally
         {
             AutoBackupBusy = false;
-            if (!closed) PaintWebDav();
+            if (!closed)
+            {
+                PaintWebDav();
+                if (localWebDavPanel != null && !localWebDavPanel.IsBusy && !localWebDavPanel.HasUnsavedDraft &&
+                    SettingsWebDavPane.Visibility == Visibility.Visible)
+                {
+                    _ = localWebDavPanel.RefreshStatusIfIdleAsync();
+                }
+            }
         }
     }
 
@@ -212,12 +242,23 @@ public sealed partial class MainWindow
             if (!AutoBackupCurrent(source, ct)) return;
             if (plan.Changes.Deletions > 0)
             {
-                autoBackupNotice = "V2 计划包含删除。请在 V2 预览并确认。\n" + plan.Changes.Display;
+                autoBackupNeedsDeletionReview = true;
+                autoBackupConflictCount = plan.Changes.Conflicts;
+                autoBackupNotice = "V2 计划包含删除，自动同步已暂停。请在设置中预览并确认后继续。";
                 return;
             }
             if (!plan.Changes.HasChanges)
             {
-                autoBackupNotice = $"V2 {reason} · 未上传\n{plan.Changes.Display}";
+                if (plan.Changes.Conflicts > 0)
+                {
+                    autoBackupConflictCount = plan.Changes.Conflicts;
+                    autoBackupNotice = $"检测到 {plan.Changes.Conflicts} 项同步冲突，请在设置中预览并处理。";
+                }
+                else
+                {
+                    autoBackupConflictCount = 0;
+                    autoBackupNotice = $"V2 {reason} · 已是最新";
+                }
                 return;
             }
             if (await source.DatasetConfigView(route, ct) != config) throw new DaemonInstanceChangedException();
@@ -225,6 +266,8 @@ public sealed partial class MainWindow
             var request = plan.Confirm(Guid.NewGuid(), [], DateTimeOffset.UtcNow);
             var receipt = await journal.Apply(source, route, target, request, ct);
             if (!AutoBackupCurrent(source, ct)) return;
+            autoBackupNeedsDeletionReview = false;
+            autoBackupConflictCount = receipt.Remaining.Conflicts;
             autoBackupNotice = receipt.Display;
             if (receipt.Applied) await DatasetApplied(source);
         }

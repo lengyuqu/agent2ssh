@@ -61,6 +61,4 @@ public sealed partial class SettingsOverlayView : UserControl
     private void ResetHighlightClick(object sender, RoutedEventArgs e) => owner?.ResetHighlightClick(sender, e);
     private void RefreshHighlightClick(object sender, RoutedEventArgs e) => owner?.RefreshHighlightClick(sender, e);
     private void HighlightSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.HighlightSelectionChanged(sender, e);
-
-    private void OpenWebDavDatasetClick(object sender, RoutedEventArgs e) => owner?.OpenWebDavQuickSync();
 }

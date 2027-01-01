@@ -1,4 +1,4 @@
-# Called by the -Workspace isolated two-server fixture.
+﻿# Called by the -Workspace isolated two-server fixture.
 function Test-WuxWorkbenchNavigation {
     Assert-Fixture
     Show-FixtureHosts
@@ -108,9 +108,9 @@ function Test-SettingsNavigation {
     Test-IsolatedAgentSettings
     Write-Host 'PASS MCP, client filter, resize, Skills, CLI and Agent navigation'
     $draft = 'https://settings-draft.example.invalid/test'
-    Search-Setting 'webdav' WebDavUrl
-    Wait-Review { (Get-Control WebDavRefresh).Current.IsEnabled } 'WebDAV not ready'
-    Set-FileField WebDavUrl $draft
+    Search-Setting 'webdav' WebDavV2Url
+    Wait-Review { (Get-Control WebDavV2Refresh).Current.IsEnabled } 'WebDAV not ready'
+    Set-FileField WebDavV2Url $draft
     Search-Setting 'Webhook' WebhookUrl
     Wait-Review { (Get-Control WebhookRefresh).Current.IsEnabled } 'Webhook not ready'
     Set-FileField WebhookUrl $draft
@@ -118,8 +118,8 @@ function Test-SettingsNavigation {
     Wait-Review { (Get-Control AlgoRefresh).Current.IsEnabled } 'Algorithms not ready'
     Set-FileField AlgoKex 'draft-only'
     Search-Setting '脱敏' RedactAdd
-    Search-Setting 'WebDAV' WebDavUrl
-    Assert-View ((FilePathValue WebDavUrl) -eq $draft) 'Lost WebDAV draft'
+    Search-Setting 'WebDAV' WebDavV2Url
+    Assert-View ((FilePathValue WebDavV2Url) -eq $draft) 'Lost WebDAV draft'
     Search-Setting '通知' WebhookUrl
     Assert-View ((FilePathValue WebhookUrl) -eq $draft) 'Lost Webhook draft'
     Search-Setting '连接' AlgoKex

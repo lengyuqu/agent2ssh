@@ -20,6 +20,12 @@ pub(super) struct RemoteObject {
     pub strong_etag: Option<StrongEtag>,
 }
 
+pub(super) enum ConditionalGet {
+    NotModified,
+    NotFound,
+    Found(RemoteObject),
+}
+
 pub(super) enum WriteCondition {
     Absent,
     Matches(StrongEtag),
@@ -84,14 +90,31 @@ impl HttpTransport {
     }
 
     pub async fn get(&self, url: &Url) -> Result<Option<RemoteObject>, ContractError> {
-        let response = self
+        match self.get_conditional(url, None).await? {
+            ConditionalGet::Found(object) => Ok(Some(object)),
+            ConditionalGet::NotFound => Ok(None),
+            ConditionalGet::NotModified => Err(ContractError::Unreachable),
+        }
+    }
+
+    pub(super) async fn get_conditional(
+        &self,
+        url: &Url,
+        if_none_match: Option<&StrongEtag>,
+    ) -> Result<ConditionalGet, ContractError> {
+        let mut request = self
             .request(Method::GET, url)
-            .header(CACHE_CONTROL, "no-cache, no-store")
+            .header(CACHE_CONTROL, "no-cache, no-store");
+        if let Some(tag) = if_none_match {
+            request = request.header(IF_NONE_MATCH, tag.as_str());
+        }
+        let response = request
             .send()
             .await
             .map_err(|_| ContractError::Unreachable)?;
         match response.status() {
-            StatusCode::NOT_FOUND => return Ok(None),
+            StatusCode::NOT_MODIFIED => return Ok(ConditionalGet::NotModified),
+            StatusCode::NOT_FOUND => return Ok(ConditionalGet::NotFound),
             StatusCode::OK => {}
             status => return Err(status_error(status)),
         }
@@ -103,7 +126,7 @@ impl HttpTransport {
             .and_then(|tag| tag.to_str().ok())
             .and_then(|tag| StrongEtag::parse(tag).ok());
         let bytes = read_limited(response).await?;
-        Ok(Some(RemoteObject { bytes, strong_etag }))
+        Ok(ConditionalGet::Found(RemoteObject { bytes, strong_etag }))
     }
 
     pub async fn put(

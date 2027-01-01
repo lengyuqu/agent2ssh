@@ -564,7 +564,7 @@ public sealed partial class MainWindow
             else if (!registeredNavigating) FilesWorkspace().Activate();
             return true;
         }
-        if (WebDavQuickSyncBusy)
+        if (WebDavQuickSyncBusy || localWebDavPanel?.IsBusy == true || localWebDavLoading)
         {
             SetExitStatusText("WebDAV 立即同步正在核对、确认或上传，请等待操作结束后再退出。");
             return true;
