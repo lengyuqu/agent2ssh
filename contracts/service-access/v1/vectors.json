@@ -1,0 +1,897 @@
+{
+  "version": 1,
+  "reference_event": {
+    "version": 1,
+    "selection_id": "00000000-0000-4000-8000-000000000004",
+    "binding": {
+      "via": "daemon",
+      "kind": "registered",
+      "local_instance_id": "00000000-0000-4000-8000-000000000001",
+      "alias": "lab / 华东+#",
+      "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target_instance_id": "00000000-0000-4000-8000-000000000002"
+    },
+    "subscription_id": "00000000-0000-4000-8000-000000000006",
+    "event_type": "stream_connected"
+  },
+  "cases": [
+    {
+      "id": "local-default",
+      "model": "ServiceRef",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "kind": "local"
+      }
+    },
+    {
+      "id": "explicit-peer",
+      "model": "ServiceRef",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "kind": "registered",
+        "alias": "office-b"
+      }
+    },
+    {
+      "id": "local-snapshot",
+      "model": "Binding",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "via": "daemon",
+        "kind": "local",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "id": "peer-snapshot",
+      "model": "Binding",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "via": "daemon",
+        "kind": "registered",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "lab / 华东+#",
+        "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_instance_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "id": "mac-exec",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "standalone-remote-cli",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "standalone",
+          "kind": "registered",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002",
+          "process_instance_id": "00000000-0000-4000-8000-000000000012"
+        },
+        "client": "cli",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "standalone-local-cli",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "standalone",
+          "kind": "local",
+          "process_instance_id": "00000000-0000-4000-8000-000000000012"
+        },
+        "client": "cli",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "no-native-direct",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "standalone",
+          "kind": "registered",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002",
+          "process_instance_id": "00000000-0000-4000-8000-000000000012"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "no-standalone-subscription",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "standalone",
+          "kind": "registered",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002",
+          "process_instance_id": "00000000-0000-4000-8000-000000000012"
+        },
+        "client": "mcp",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "events.subscribe",
+        "hosts": []
+      }
+    },
+    {
+      "id": "cli-local",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "local",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001"
+        },
+        "client": "cli",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "inventory.list",
+        "hosts": []
+      }
+    },
+    {
+      "id": "win-file",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "windows",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "files.stream",
+        "hosts": [
+          "db"
+        ],
+        "resource": {
+          "kind": "attachment",
+          "id": "00000000-0000-4000-8000-000000000007"
+        }
+      }
+    },
+    {
+      "id": "mcp-exec",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "mcp",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "batch",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "tasks.multi",
+        "hosts": [
+          "db",
+          "web"
+        ]
+      }
+    },
+    {
+      "id": "approval",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "approvals.approve",
+        "hosts": [],
+        "resource": {
+          "kind": "approval",
+          "id": "00000000-0000-4000-8000-000000000008"
+        }
+      }
+    },
+    {
+      "id": "permissions",
+      "model": "CapabilityView",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "allowed": [
+          "inventory.list",
+          "exec.preview"
+        ]
+      }
+    },
+    {
+      "id": "sse",
+      "model": "EventScope",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "subscription_id": "00000000-0000-4000-8000-000000000006",
+        "event_type": "stream_connected"
+      }
+    },
+    {
+      "id": "success",
+      "model": "Outcome",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "completed",
+        "delivery": "replied"
+      }
+    },
+    {
+      "id": "job",
+      "model": "Outcome",
+      "schema_valid": true,
+      "decision": "accept",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "accepted",
+        "delivery": "replied",
+        "receipt_id": "job-9"
+      }
+    },
+    {
+      "id": "lost-write",
+      "model": "Outcome",
+      "schema_valid": true,
+      "decision": "reconcile_only",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "unknown",
+        "delivery": "sent",
+        "reason": "result_unknown"
+      }
+    },
+    {
+      "id": "stale-peer",
+      "model": "Outcome",
+      "schema_valid": true,
+      "decision": "rebind",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "refused",
+        "delivery": "replied",
+        "reason": "instance_changed",
+        "remote_code": "remote_instance_changed"
+      }
+    },
+    {
+      "id": "not-delivered",
+      "model": "Outcome",
+      "schema_valid": true,
+      "decision": "show_offline",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "unavailable",
+        "delivery": "not_sent",
+        "reason": "offline"
+      }
+    },
+    {
+      "id": "self-loop",
+      "model": "Binding",
+      "schema_valid": true,
+      "decision": "invalid_target",
+      "data": {
+        "via": "daemon",
+        "kind": "registered",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "lab / 华东+#",
+        "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_instance_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "id": "reserved-host",
+      "model": "Context",
+      "schema_valid": true,
+      "decision": "invalid_target",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "local:vs"
+        ]
+      }
+    },
+    {
+      "id": "foreign-event",
+      "model": "EventScope",
+      "schema_valid": true,
+      "decision": "discard",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000003"
+        },
+        "subscription_id": "00000000-0000-4000-8000-000000000006",
+        "event_type": "stream_connected"
+      }
+    },
+    {
+      "id": "previous-view",
+      "model": "EventScope",
+      "schema_valid": true,
+      "decision": "discard",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000090",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "subscription_id": "00000000-0000-4000-8000-000000000006",
+        "event_type": "stream_connected"
+      }
+    },
+    {
+      "id": "previous-subscription",
+      "model": "EventScope",
+      "schema_valid": true,
+      "decision": "discard",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "subscription_id": "00000000-0000-4000-8000-000000000099",
+        "event_type": "stream_connected"
+      }
+    },
+    {
+      "id": "alias-missing",
+      "model": "ServiceRef",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "kind": "registered"
+      }
+    },
+    {
+      "id": "alias-blank",
+      "model": "ServiceRef",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "kind": "registered",
+        "alias": "  "
+      }
+    },
+    {
+      "id": "alias-reserved",
+      "model": "ServiceRef",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "kind": "registered",
+        "alias": "localhost"
+      }
+    },
+    {
+      "id": "local-with-peer",
+      "model": "Binding",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "via": "daemon",
+        "kind": "local",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "peer"
+      }
+    },
+    {
+      "id": "credential-in-binding",
+      "model": "Binding",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "via": "daemon",
+        "kind": "registered",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "lab / 华东+#",
+        "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_instance_id": "00000000-0000-4000-8000-000000000002",
+        "token": "forbidden-test-field"
+      }
+    },
+    {
+      "id": "no-revision",
+      "model": "Binding",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "via": "daemon",
+        "kind": "registered",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "lab / 华东+#",
+        "target_instance_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "id": "nil-instance",
+      "model": "Binding",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "via": "daemon",
+        "kind": "registered",
+        "local_instance_id": "00000000-0000-4000-8000-000000000001",
+        "alias": "lab / 华东+#",
+        "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_instance_id": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    {
+      "id": "no-service",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "multi-on-single",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "a",
+          "b"
+        ]
+      }
+    },
+    {
+      "id": "empty-batch",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.multi",
+        "hosts": []
+      }
+    },
+    {
+      "id": "duplicate-host",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.multi",
+        "hosts": [
+          "db",
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "job-no-id",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "tasks.stop",
+        "hosts": []
+      }
+    },
+    {
+      "id": "confused-resource",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "tasks.stop",
+        "hosts": [],
+        "resource": {
+          "kind": "approval",
+          "id": "00000000-0000-4000-8000-000000000008"
+        }
+      }
+    },
+    {
+      "id": "route-injection",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "remote-workflow/bind",
+        "hosts": [
+          "db"
+        ]
+      }
+    },
+    {
+      "id": "second-hop",
+      "model": "Context",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "client": "macos",
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "trace_id": "qa-17",
+        "operation": "exec.run",
+        "hosts": [
+          "db"
+        ],
+        "next_service": "third"
+      }
+    },
+    {
+      "id": "ack-before-write",
+      "model": "Outcome",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "accepted",
+        "delivery": "not_sent"
+      }
+    },
+    {
+      "id": "unknown-before-send",
+      "model": "Outcome",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "call_id": "00000000-0000-4000-8000-000000000005",
+        "state": "unknown",
+        "delivery": "not_sent",
+        "reason": "result_unknown"
+      }
+    },
+    {
+      "id": "no-subscription",
+      "model": "EventScope",
+      "schema_valid": false,
+      "decision": "invalid",
+      "data": {
+        "version": 1,
+        "selection_id": "00000000-0000-4000-8000-000000000004",
+        "binding": {
+          "via": "daemon",
+          "kind": "registered",
+          "local_instance_id": "00000000-0000-4000-8000-000000000001",
+          "alias": "lab / 华东+#",
+          "registry_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_instance_id": "00000000-0000-4000-8000-000000000002"
+        },
+        "event_type": "stream_connected"
+      }
+    }
+  ]
+}

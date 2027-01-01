@@ -1,0 +1,797 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agent2ssh:service-access:v1",
+  "title": "Agent2SSH service access v1 — normalized adapter data, 0.8 design only",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ServiceRef"
+    },
+    {
+      "$ref": "#/$defs/Binding"
+    },
+    {
+      "$ref": "#/$defs/Context"
+    },
+    {
+      "$ref": "#/$defs/CapabilityView"
+    },
+    {
+      "$ref": "#/$defs/Outcome"
+    },
+    {
+      "$ref": "#/$defs/EventScope"
+    }
+  ],
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "Name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*\\S[^\\x00-\\x1f\\x7f]*$"
+    },
+    "Alias": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*\\S[^\\x00-\\x1f\\x7f]*$",
+      "not": {
+        "const": "localhost"
+      }
+    },
+    "ServiceRef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "local"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "registered"
+            },
+            "alias": {
+              "$ref": "#/$defs/Alias"
+            }
+          },
+          "required": [
+            "kind",
+            "alias"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "via": {
+              "const": "daemon"
+            },
+            "kind": {
+              "const": "local"
+            },
+            "local_instance_id": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "via",
+            "kind",
+            "local_instance_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "via": {
+              "const": "daemon"
+            },
+            "kind": {
+              "const": "registered"
+            },
+            "local_instance_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "alias": {
+              "$ref": "#/$defs/Alias"
+            },
+            "registry_revision": {
+              "$ref": "#/$defs/Name"
+            },
+            "target_instance_id": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "via",
+            "kind",
+            "local_instance_id",
+            "alias",
+            "registry_revision",
+            "target_instance_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "via": {
+              "const": "standalone"
+            },
+            "kind": {
+              "const": "local"
+            },
+            "process_instance_id": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "via",
+            "kind",
+            "process_instance_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "via": {
+              "const": "standalone"
+            },
+            "kind": {
+              "const": "registered"
+            },
+            "process_instance_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "alias": {
+              "$ref": "#/$defs/Alias"
+            },
+            "registry_revision": {
+              "$ref": "#/$defs/Name"
+            },
+            "target_instance_id": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "via",
+            "kind",
+            "process_instance_id",
+            "alias",
+            "registry_revision",
+            "target_instance_id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "inventory.list",
+        "exec.preview",
+        "exec.run",
+        "exec.multi",
+        "tasks.start",
+        "tasks.multi",
+        "tasks.list",
+        "tasks.get",
+        "tasks.result",
+        "tasks.output",
+        "tasks.stop",
+        "tasks.lookup",
+        "terminal.open",
+        "files.attach",
+        "files.operate",
+        "files.stream",
+        "files.bytes",
+        "files.editor",
+        "events.subscribe",
+        "approvals.list",
+        "approvals.approve",
+        "approvals.reject",
+        "audit.list",
+        "connections.list",
+        "connections.connect",
+        "connections.reconnect",
+        "connections.disconnect",
+        "forwards.list",
+        "forwards.stats",
+        "forwards.add",
+        "forwards.control",
+        "playbooks.runs",
+        "playbooks.run",
+        "sessions.usage"
+      ]
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "task",
+            "batch",
+            "attachment",
+            "approval",
+            "forward"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Context": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "client": {
+          "type": "string",
+          "enum": [
+            "macos",
+            "windows",
+            "cli",
+            "mcp"
+          ]
+        },
+        "selection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "call_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/Name"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "uniqueItems": true
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "version",
+        "client",
+        "selection_id",
+        "call_id",
+        "trace_id",
+        "binding",
+        "operation",
+        "hosts"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "binding": {
+                "properties": {
+                  "via": {
+                    "const": "standalone"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "client": {
+                "type": "string",
+                "enum": [
+                  "cli",
+                  "mcp"
+                ]
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "inventory.list",
+                  "exec.run"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "inventory.list",
+                  "tasks.list",
+                  "tasks.get",
+                  "tasks.result",
+                  "tasks.output",
+                  "tasks.stop",
+                  "tasks.lookup",
+                  "events.subscribe",
+                  "approvals.list",
+                  "approvals.approve",
+                  "approvals.reject",
+                  "audit.list",
+                  "connections.list",
+                  "forwards.list",
+                  "forwards.stats",
+                  "forwards.control",
+                  "playbooks.runs",
+                  "sessions.usage"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "hosts": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "exec.run",
+                  "tasks.start",
+                  "terminal.open",
+                  "files.attach",
+                  "files.operate",
+                  "files.stream",
+                  "files.bytes",
+                  "files.editor",
+                  "connections.connect",
+                  "connections.reconnect",
+                  "connections.disconnect",
+                  "forwards.add",
+                  "playbooks.run"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "hosts": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "exec.preview",
+                  "exec.multi",
+                  "tasks.multi"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "hosts": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "inventory.list",
+                  "exec.preview",
+                  "exec.run",
+                  "exec.multi",
+                  "tasks.start",
+                  "tasks.multi",
+                  "tasks.list",
+                  "terminal.open",
+                  "files.attach",
+                  "events.subscribe",
+                  "approvals.list",
+                  "audit.list",
+                  "connections.list",
+                  "connections.connect",
+                  "connections.reconnect",
+                  "connections.disconnect",
+                  "forwards.list",
+                  "forwards.stats",
+                  "forwards.add",
+                  "playbooks.runs",
+                  "playbooks.run",
+                  "sessions.usage"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "resource"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "tasks.get",
+                  "tasks.result",
+                  "tasks.output",
+                  "tasks.stop"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "resource": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "tasks.lookup"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "resource": {
+                "properties": {
+                  "kind": {
+                    "const": "batch"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "files.operate",
+                  "files.stream",
+                  "files.bytes",
+                  "files.editor"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "resource": {
+                "properties": {
+                  "kind": {
+                    "const": "attachment"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "approvals.approve",
+                  "approvals.reject"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "resource": {
+                "properties": {
+                  "kind": {
+                    "const": "approval"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "forwards.control"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "resource": {
+                "properties": {
+                  "kind": {
+                    "const": "forward"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityView": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "allowed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "binding",
+        "allowed"
+      ],
+      "additionalProperties": false
+    },
+    "Outcome": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "selection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "call_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "accepted",
+            "refused",
+            "unavailable",
+            "unknown"
+          ]
+        },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "not_sent",
+            "sent",
+            "replied"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "invalid_target",
+            "unsupported",
+            "denied",
+            "registry_changed",
+            "instance_changed",
+            "route_changed",
+            "conflict",
+            "offline",
+            "timeout",
+            "cancelled",
+            "bad_response",
+            "result_unknown",
+            "other"
+          ]
+        },
+        "remote_code": {
+          "$ref": "#/$defs/Name"
+        },
+        "receipt_id": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "version",
+        "selection_id",
+        "call_id",
+        "binding",
+        "state",
+        "delivery"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "accepted"
+              ]
+            },
+            "delivery": {
+              "const": "replied"
+            }
+          },
+          "not": {
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "refused"
+            },
+            "delivery": {
+              "type": "string",
+              "enum": [
+                "not_sent",
+                "replied"
+              ]
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "unavailable"
+            },
+            "delivery": {
+              "type": "string",
+              "enum": [
+                "not_sent",
+                "sent",
+                "replied"
+              ]
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "unknown"
+            },
+            "delivery": {
+              "type": "string",
+              "enum": [
+                "sent",
+                "replied"
+              ]
+            },
+            "reason": {
+              "const": "result_unknown"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
+    },
+    "EventScope": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "selection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "subscription_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "event_type": {
+          "$ref": "#/$defs/Name"
+        },
+        "event_id": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "version",
+        "selection_id",
+        "binding",
+        "subscription_id",
+        "event_type"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
