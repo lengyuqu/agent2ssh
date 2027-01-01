@@ -81,7 +81,7 @@ V2 同步连接、分组、代理、支持的偏好、片段、剧本、档案�
 
 ## 平台支持
 
-当前维护 macOS Apple Silicon（arm64）和 Windows 11 x86-64（x64）两个原生客户端。macOS 0.7.0 是定稿版号，本次不发版。此后停止支持 Tauri 桌面端，现有源码暂时保留。
+当前维护 macOS Apple Silicon（arm64）和 Windows 11 x86-64（x64）两个原生客户端。0.7.8 是最后一个保留 Tauri 源码的版本，后续版本将移除这部分代码。本次桌面安装包使用原生客户端。
 
 **Linux 桌面端**目前暂停构建和维护。如果用户认可 Linux 原生客户端方案，并有社区成员愿意接手开发、测试和长期维护，项目会再评估是否支持。通过 SSH 连接 Linux 主机不受影响。
 
@@ -89,11 +89,11 @@ V2 同步连接、分组、代理、支持的偏好、片段、剧本、档案�
 
 | 运行入口 | 获取方式 |
 | --- | --- |
-| **macOS 原生版 0.7.8** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。CI 构建和验证 arm64 ZIP 与 DMG。 [macOS 构建与启动指南](apps/macos/README.md) |
-| **Windows 原生版 0.7.0** · Windows 11 x64 | 解压 CI 产物，运行 `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`。安装程序按当前用户安装，包含 WinUI 和 Rust 工具。[Windows 安装与构建指南](apps/windows/README.md) |
+| **macOS 原生版 0.7.8** · Apple Silicon | 从 GitHub Releases 下载 arm64 ZIP 或 DMG；应用使用 ad hoc 签名且未经 Apple 公证，首次打开可能需要在系统设置中允许。 [macOS 构建与启动指南](apps/macos/README.md) |
+| **Windows 原生版 0.7.8** · Windows 11 x64 | 从 GitHub Releases 下载并运行 `Agent2SSH-Native-0.7.8-win-x64-Setup.exe`。安装程序按当前用户安装，包含 WinUI 和 Rust 工具。[Windows 安装与构建指南](apps/windows/README.md) |
 | **历史版本** | 从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 查找此前发布的 Tauri 与独立命令行工具包。已有部署可继续使用 CLI、MCP 和 daemon 的浏览器控制台。 [Web 控制台指南](docs/guides/web-console-guide.md) |
 
-可从 GitHub Actions 的 Artifacts 下载对应平台的构建产物。两个包都附带同一份 Rust 源码构建的 CLI、daemon 和 MCP 服务。要用同一次检出的源码构建三个命令行程序，在仓库根目录运行以下命令。
+可从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 下载桌面安装包及独立 Linux x86-64 daemon。两个包都附带同一份 Rust 源码构建的 CLI、daemon 和 MCP 服务。要用同一次检出的源码构建三个命令行程序，在仓库根目录运行以下命令。
 
 ```sh
 cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp

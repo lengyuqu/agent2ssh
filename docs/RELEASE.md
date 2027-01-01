@@ -1,8 +1,8 @@
 # 原生构建与版本管理
 
-CI 只构建 macOS arm64 和 Windows x86-64 两个原生客户端。GitHub Actions 保存构建产物，CNB 只检查文档。
+CI 构建 macOS arm64、Windows x86-64 原生客户端和独立 Linux x86-64 daemon。GitHub Actions 保存构建产物，CNB 只检查文档。
 
-原生客户端从 0.7.0 起停止支持 Tauri，暂时保留源码。macOS 0.7.8 为日用更新，Windows 仍为 0.7.0，本次不发版。Intel Mac、Windows ARM 和独立命令行安装包均暂停构建。
+0.7.8 是最后一个保留 Tauri 源码的版本，后续版本将移除这部分代码。桌面发行物使用原生客户端。Intel Mac、Windows ARM 和独立 CLI 安装包暂停构建。macOS 本次包为 ad hoc 签名，未经 Apple 公证，首次启动可能需要在系统设置中允许。
 
 Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端方案，且社区有人愿意接手开发、测试与持续维护，项目会重新评估 Linux 桌面支持。此范围不影响 Linux 作为 SSH 目标主机。
 
@@ -11,8 +11,8 @@ Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端�
 | 组件 | 当前版本 | 版本来源 |
 | --- | --- | --- |
 | macOS 原生客户端 | 0.7.8 | [Info.plist](../apps/macos/Info.plist) 的 `CFBundleShortVersionString` |
-| Windows 原生客户端 | 0.7.0 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
-| CLI、daemon、MCP server | 0.7.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
+| Windows 原生客户端 | 0.7.8 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
+| CLI、daemon、MCP server | 0.7.8 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
 两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。Windows x64 的交付物为 [EXE 安装包](../apps/windows/scripts/package-installer.ps1) 与校验文件。本机可另用 `-Archive` 生成便携 ZIP。
 
@@ -23,7 +23,7 @@ daemon API 版本跟随共享 Rust 包，变更时同步核对 `docs/api.yaml` �
 ### 2.1 构建前
 
 - [ ] 检查应用版本、构建号并更新 CHANGELOG。
-- [ ] 在目标提交上确认 [CI](../.github/workflows/ci.yml) 的 `macOS native (arm64)` 和 `Windows native (x64)` 均通过。主分支推送、面向主分支的 PR 及手动触发都会运行这两项。
+- [ ] 在目标提交上确认 [CI](../.github/workflows/ci.yml) 的 `macOS native (arm64)`、`Windows native (x64)` 和 `Linux daemon (x86-64)` 均通过。主分支推送、面向主分支的 PR 及手动触发都会运行这三项。
 - [ ] 两个平台都从同一提交构建随包工具，使用 Cargo 的 `--no-default-features`，daemon 启用 `daemon` 特性。验证 Rust 契约、运维命令和端到端测试。
 - [ ] Mac 按 [原生发行说明](../apps/macos/RELEASE.md) 验证 Swift 测试、回环 SSH、空配置首次启动、架构与打包往返。CI 生成 ad hoc 包，更新源留空。
 - [ ] Windows 按 [原生构建指南](../apps/windows/README.md) 验证 WinUI 发布目录、Ghostty、模型测试和 x64 可执行文件。图形冒烟测试需要已登录的 Windows 桌面。
@@ -63,7 +63,8 @@ python3 scripts/check-docs.py --verbose
 | 平台 | 包与校验文件 |
 | --- | --- |
 | macOS arm64 | `Agent2SSH-Native-arm64.zip`、`Agent2SSH-Native-arm64.dmg`、`build-info.json`、`SHA256SUMS-macos-arm64.txt` |
-| Windows x86-64 | `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`、同名 `.exe.sha256` 校验文件 |
+| Windows x86-64 | `Agent2SSH-Native-0.7.8-win-x64-Setup.exe`、同名 `.exe.sha256` 校验文件 |
+| Linux x86-64 daemon | `agent2ssh-daemon-0.7.8-linux-amd64.tar.gz`、`SHA256SUMS-linux-amd64.txt` |
 
 ### 2.3 校验和验证
 
@@ -74,7 +75,7 @@ shasum -a 256 -c SHA256SUMS-macos-arm64.txt
 ```
 
 ```powershell
-$setup = './Agent2SSH-Native-0.7.0-win-x64-Setup.exe'
+$setup = './Agent2SSH-Native-0.7.8-win-x64-Setup.exe'
 $expected = (Get-Content "$setup.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) {
     throw 'Windows installer checksum mismatch'
