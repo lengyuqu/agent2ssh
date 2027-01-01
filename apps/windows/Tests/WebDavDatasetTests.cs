@@ -184,7 +184,33 @@ internal static class WebDavDatasetTests
             await RefuseAsync(() => first.SaveDataset(peer, settings, ct), "registered service must refuse writing configuration");
 
             // A new incoming commit makes a local application eligible for exact undo.
-            await first.SaveHost(record, record with { Tags = ["updated"] }, null, null, ct);
+            using (var watch = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var changed = new TaskCompletionSource<DaemonEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var stream = first.FollowEvents(evt =>
+                {
+                    if (evt.EventType == "stream_connected") ready.TrySetResult();
+                    if (evt.EventType == "webdav_local_changed") changed.TrySetResult(evt);
+                }, watch.Token);
+                try
+                {
+                    await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                    await first.SaveHost(record, record with { Tags = ["updated"] }, null, null, ct);
+                    var schedule = new AutoBackupSchedule(TimeProvider.System);
+                    schedule.Configure(true);
+                    schedule.NoteLocalChange(await changed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct),
+                        new AutoBackupPreference("local", true, AutoBackupPause.None, Dataset: join.DatasetId, Scope: ["connection"]));
+                    Check(schedule.Queued && schedule.Take() == null, "host edit queued via the real daemon stream");
+                    await Task.Delay(TimeSpan.FromMilliseconds(2100), ct);
+                    Check(schedule.Take() != null && !schedule.Queued, "single debounced sync");
+                }
+                finally
+                {
+                    watch.Cancel();
+                    try { await stream; } catch (OperationCanceledException) when (watch.IsCancellationRequested) { }
+                }
+            }
             var edit = await first.PlanDataset(firstRoute, new("sync", targetA, scope, join.DatasetId), ct);
             var edited = await aJournal.Apply(first, firstRoute, targetA, edit.Confirm(Guid.NewGuid(), [], DateTimeOffset.UtcNow), ct);
             Check(edited.Terminal && edited.Remote.Status == "verified_head", "new remote commit published");

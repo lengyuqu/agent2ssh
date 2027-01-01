@@ -45,7 +45,7 @@ required-features = ["daemon", "macos-mach-lab"]
 [features]
 default = ["tauri"]
 tauri = ["dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-dialog", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
-daemon = ["dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:tracing", "dep:tracing-subscriber", "dep:tokio-tungstenite"]
+daemon = ["dep:fs-notify", "dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:tracing", "dep:tracing-subscriber", "dep:tokio-tungstenite"]
 macos-mach-lab = []
 
 [build-dependencies]
@@ -53,6 +53,7 @@ cc = "1"
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
+fs-notify = { package = "notify", version = "8.2", optional = true }
 anyhow = "1"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }

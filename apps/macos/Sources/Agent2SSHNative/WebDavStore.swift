@@ -10,7 +10,7 @@ final class WebDavStore {
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var intervalTask: Task<Void, Never>?
-    @ObservationIgnored private var queued = false
+    @ObservationIgnored private var due = false
 
     init(autoBackupDefaults: UserDefaults = .standard,
          sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -38,12 +38,38 @@ final class WebDavStore {
 
     func loadIfNeeded() async { await dataset.loadIfNeeded() }
 
+    static let changeCapability = "webdav.local_changes.v1"
+
+    func noteLocalChange(_ event: DaemonEvent) {
+        guard event.eventType == "webdav_local_changed", dataset.autoEnabled,
+              let kinds = event.data?.kinds,
+              dataset.selectedScope.contains(where: { kinds.contains($0.rawValue) }) else { return }
+        noteAutoBackupChange()
+    }
+
     func noteAutoBackupChange() {
         guard dataset.autoEnabled else { return }
-        queued = true
+        due = false
         debounceTask?.cancel()
-        debounceTask = nil
-        schedule()
+        let sleep = self.sleep
+        debounceTask = Task { [weak self] in
+            do { try await sleep(.seconds(2)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.debounceTask = nil
+            self.due = true
+            await self.runIfReady()
+        }
+    }
+
+    private func runIfReady() async {
+        guard due, dataset.autoReady else { return }
+        due = false
+        await dataset.runAutomatic()
+    }
+
+    func resumeLocalService() async {
+        await dataset.loadIfNeeded()
+        await runIfReady()
     }
 
     private func schedule() {
@@ -52,30 +78,26 @@ final class WebDavStore {
             debounceTask?.cancel()
             intervalTask = nil
             debounceTask = nil
-            queued = false
+            due = false
             return
         }
-        let sleep = self.sleep
         if intervalTask == nil {
-            queued = true
+            let sleep = self.sleep
             intervalTask = Task { [weak self] in
                 do {
                     while !Task.isCancelled {
                         try await sleep(.seconds(600))
                         guard !Task.isCancelled, let self else { return }
-                        self.noteAutoBackupChange()
+                        // Retry a blocked check without moving an edit's deadline.
+                        if self.due { self.schedule() }
+                        else if self.debounceTask == nil { self.noteAutoBackupChange() }
                     }
                 } catch { return }
             }
-        }
-        guard queued, debounceTask == nil, dataset.autoReady else { return }
-        debounceTask = Task { [weak self] in
-            do { try await sleep(.seconds(2)) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            self.debounceTask = nil
-            guard self.queued, self.dataset.autoReady else { return }
-            self.queued = false
-            await self.dataset.runAutomatic()
+            noteAutoBackupChange()
+        } else if due && dataset.autoReady {
+            // A preview, edit or earlier sync finished after the quiet window.
+            Task { [weak self] in await self?.runIfReady() }
         }
     }
 }

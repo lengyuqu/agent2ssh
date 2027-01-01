@@ -61,13 +61,13 @@ pub(crate) struct KeyProjection {
     pub mappings: KeyMappings,
 }
 
-struct KeyDirectory {
+pub(super) struct KeyDirectory {
     configured: PathBuf,
     canonical: PathBuf,
 }
 
 impl KeyDirectory {
-    fn open(root: &Path) -> Result<Self> {
+    pub(super) fn open(root: &Path) -> Result<Self> {
         if !root.is_absolute() {
             return Err(Error::InvalidRequest);
         }
@@ -81,7 +81,7 @@ impl KeyDirectory {
         })
     }
 
-    fn exists(&self) -> Result<bool> {
+    pub(super) fn exists(&self) -> Result<bool> {
         match self.canonical.symlink_metadata() {
             Ok(metadata) if !key_path_is_link(&metadata) && metadata.is_dir() => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -91,7 +91,7 @@ impl KeyDirectory {
 
     // The configured root and its canonical spelling are both local inputs.
     // Never resolve a path supplied by a host (or by the peer) on disk.
-    fn local_name<'a>(&self, path: &'a Path) -> Option<&'a str> {
+    pub(super) fn local_name<'a>(&self, path: &'a Path) -> Option<&'a str> {
         let (parent, name) = (path.parent()?, path.file_name()?.to_str()?);
         if !same_parent(parent, &self.configured) && !same_parent(parent, &self.canonical) {
             return None;

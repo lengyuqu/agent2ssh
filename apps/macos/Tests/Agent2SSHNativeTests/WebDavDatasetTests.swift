@@ -308,10 +308,26 @@ struct WebDavDatasetTests {
             #expect(service.sent.count == 1)
             #expect(clock.scheduled.filter { $0 == .seconds(600) }.count == 1)
 
-            owner.noteAutoBackupChange()
-            owner.noteAutoBackupChange()
-            owner.noteAutoBackupChange()
+            func change(_ kinds: [String]) throws -> DaemonEvent {
+                try Daemon.decode(DaemonEvent.self, from: JSONSerialization.data(withJSONObject: [
+                    "id": UUID().uuidString, "event_type": "webdav_local_changed", "data": ["kinds": kinds],
+                ]))
+            }
+            owner.noteLocalChange(try change(["behavior_setting"]))
+            await Task.yield()
+            #expect(!clock.has(.seconds(2)))
+            owner.noteLocalChange(try change(["snippet"]))
             try await waitUntil { clock.has(.seconds(2)) }
+            let prior = clock.scheduled.count
+            owner.noteLocalChange(try change(["profile", "memory"]))
+            owner.noteLocalChange(try change(["snippet"]))
+            try await waitUntil { clock.scheduled.count > prior && clock.has(.seconds(2)) }
+            let timers = clock.scheduled.count
+            clock.fire(.seconds(600))
+            try await waitUntil { clock.has(.seconds(600)) }
+            #expect(clock.scheduled.count == timers + 1)
+            #expect(clock.has(.seconds(2)))
+            #expect(service.requested.count == 2)
             clock.fire(.seconds(2))
             try await waitUntil { service.requested.count == 3 && !store.working }
             #expect(service.sent.count == 1)
@@ -322,6 +338,51 @@ struct WebDavDatasetTests {
             try await waitUntil { service.requested.count == 4 && !store.working }
             #expect(service.sent.count == 1)
             owner.reset()
+        }
+    }
+
+    @Test func pendingLocalEditSurvivesAnUnavailableServiceAndNextPoll() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let clock = M1601Clock()
+            let owner = WebDavStore(autoBackupDefaults: defaults, sleep: clock.sleep)
+            let store = owner.dataset
+            let workspace = RemoteWorkflowStore(management: nil)
+            owner.bindDataset(service, revision: UUID(), identity: "busy-local", isLocal: true) {
+                workspace.active == nil
+            }
+            defer { owner.reset() }
+            await owner.loadIfNeeded()
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            service.work = false
+            await store.setAutomatic(true)
+            try await waitUntil { clock.has(.seconds(2)) && clock.has(.seconds(600)) }
+            clock.fire(.seconds(2))
+            try await waitUntil { service.requested.count == 2 && !store.working }
+
+            owner.noteAutoBackupChange()
+            try await waitUntil { clock.has(.seconds(2)) }
+            workspace.seedActiveForTest(Workspace())
+            clock.fire(.seconds(2))
+            clock.fire(.seconds(600))
+            try await waitUntil { clock.has(.seconds(600)) }
+            #expect(service.requested.count == 2)
+            workspace.seedActiveForTest(nil)
+            clock.fire(.seconds(600))
+            try await waitUntil { service.requested.count == 3 && !store.working }
+            #expect(!clock.has(.seconds(2)))
+
+            // Editing a draft blocks publication but the two seconds still elapse.
+            store.edit(\.url, "https://example.invalid")
+            owner.noteAutoBackupChange()
+            try await waitUntil { clock.has(.seconds(2)) }
+            clock.fire(.seconds(2))
+            await Task.yield()
+            #expect(service.requested.count == 3)
+            store.discardDraft()
+            try await waitUntil { service.requested.count == 4 && !store.working }
+            #expect(!clock.has(.seconds(2)))
         }
     }
 

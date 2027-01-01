@@ -14,6 +14,7 @@ struct DaemonEvent: Decodable, Identifiable {
         let limit: Int?
         let current: Int?
         let scope: String?
+        let kinds: [String]?
         /// Present on `approval_requested`: the request's risk level, so a
         /// banner can say how serious it is without the command text.
         let riskLevel: String?

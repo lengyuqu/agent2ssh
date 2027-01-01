@@ -30,7 +30,9 @@ internal static class AutoBackupTests
 
         schedule.Note("主机");
         clock.Advance(TimeSpan.FromSeconds(1.9));
+        Check(schedule.NextTick == TimeSpan.FromMilliseconds(100), "last tick lands on the change deadline");
         schedule.Note("代理");
+        Check(schedule.NextTick == TimeSpan.FromMilliseconds(350), "a new edit moves the deadline");
         clock.Advance(TimeSpan.FromSeconds(0.1));
         Check(schedule.Take() == null, "second change restarts the debounce");
         clock.Advance(TimeSpan.FromSeconds(1.9));
@@ -43,11 +45,36 @@ internal static class AutoBackupTests
         clock.Advance(TimeSpan.FromMinutes(10));
         Check(schedule.Take() == "十分钟周期", "period re-arms");
 
+        var enabled = new AutoBackupPreference("local", true, AutoBackupPause.None,
+            Dataset: Guid.NewGuid(), Scope: ["snippet"]);
+        DaemonEvent Changed(params string[] kinds) => new(Guid.NewGuid(), "webdav_local_changed",
+            DateTimeOffset.UtcNow, JsonSerializer.SerializeToElement(new { kinds }));
+        schedule.NoteLocalChange(Changed("credential"), enabled);
+        schedule.NoteLocalChange(Changed("snippet"), AutoBackupPreference.Off);
+        schedule.NoteLocalChange(Changed("snippet"), enabled with { Pause = AutoBackupPause.OutcomeUnknown });
+        Check(!schedule.Queued, "ignore disabled, paused and excluded scopes");
+        schedule.NoteLocalChange(Changed("snippet"), enabled);
+        clock.Advance(TimeSpan.FromMilliseconds(1900));
+        schedule.NoteLocalChange(Changed("credential", "snippet"), enabled);
+        clock.Advance(TimeSpan.FromMilliseconds(1999));
+        Check(schedule.Queued && schedule.Take() == null, "debounce from the last in-scope event");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Check(schedule.Take() != null && !schedule.Queued, "one automatic check per burst");
+
         schedule.Note("隧道");
         schedule.Configure(false);
         schedule.Configure(true);
         clock.Advance(TimeSpan.FromSeconds(2));
         Check(schedule.Take() == null, "changing the session discards the stale queued trigger");
+
+        clock.Advance(TimeSpan.FromSeconds(597));
+        schedule.NoteLocalChange(Changed("snippet"), enabled);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Check(schedule.Take() == null, "a periodic check cannot shorten the debounce");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Check(schedule.Take() != null && schedule.Take() == null, "only one check when the clocks overlap");
+        clock.Advance(TimeSpan.FromSeconds(599));
+        Check(schedule.Take() == "十分钟周期", "the next periodic deadline stays on its original cadence");
     }
 
     private static void VerifyMutationRoutes()

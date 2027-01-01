@@ -431,6 +431,15 @@ fn validate_pair(images: &[Image], old: bool) -> anyhow::Result<()> {
     config_pair::validate_staged_pair(bytes(HOSTS), bytes(SECRETS))
 }
 
+#[cfg(feature = "daemon")]
+fn projects_data(operation: Option<OperationId>, images: &[Image]) -> bool {
+    operation.is_some()
+        && images.iter().any(|image| {
+            destination(&image.path) != Some(Destination::State)
+                && image.bytes(true) != image.bytes(false)
+        })
+}
+
 fn begin(
     root: &Path,
     control: &mut Control,
@@ -438,6 +447,10 @@ fn begin(
     operation: Option<OperationId>,
     undo: bool,
 ) -> anyhow::Result<()> {
+    #[cfg(feature = "daemon")]
+    if projects_data(operation, images) {
+        super::changes::observe_locked(root, true);
+    }
     let pack = Uuid::new_v4();
     let key = local_key(root, true)?;
     let prior: Vec<_> = images
@@ -564,6 +577,10 @@ fn apply_images(root: &Path, pending: Pending, images: &[Image]) -> anyhow::Resu
                 == image.bytes(pending.rollback),
             "local file does not match the V2 destination image"
         );
+    }
+    #[cfg(feature = "daemon")]
+    if projects_data(pending.operation, images) {
+        super::changes::observe_locked(root, false);
     }
     Ok(())
 }

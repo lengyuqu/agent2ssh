@@ -195,6 +195,6 @@ python3 -m venv /tmp/agent2ssh-wdv-venv
 /tmp/agent2ssh-wdv-venv/bin/python -B scripts/host-context/webdav_v2.py --helpers src-tauri/target/debug
 ```
 
-G5 回归脚本 `webdav_v2_p1.py` 使用两个真实 daemon，验证本机历史恢复已删除主机、凭据与记忆（含删除已同步和未同步两条路径）、密码清除与补录、四种定义删除、带密码代理同名重建、组成员并发移动、写入中断与重试、轮换口令后的原请求回查。两个依赖目录写权限的测试需要非 root 的 POSIX 环境。Rust 事务测试另在落盘中途终止子进程，核对重启恢复结果。
+G5 回归脚本 `webdav_v2_p1.py` 使用两个真实 daemon，验证本机跨进程变更通知、默认范围的十类对象、同步写回不重复触发、本机历史恢复已删除主机、凭据与记忆（含删除已同步和未同步两条路径）、密码清除与补录、四种定义删除、带密码代理同名重建、组成员并发移动、写入中断与重试、轮换口令后的原请求回查。两个依赖目录写权限的测试需要非 root 的 POSIX 环境。Rust 事务测试另在落盘中途终止子进程，核对重启恢复结果。
 
 实体跨设备验收应使用两台设备、专用 WebDAV 目录和独立配置。

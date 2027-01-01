@@ -24,7 +24,7 @@ use crate::{
     types::{default_group_color, default_host_groups, AppConfig, HostProfile},
 };
 
-const FILES: &[&str] = &[
+pub(super) const FILES: &[&str] = &[
     "hosts.json",
     ".host-context-namespace",
     "host_context/bindings.json",
@@ -439,7 +439,7 @@ impl CatalogCandidate {
 
 pub(super) type Source = BTreeMap<&'static str, Vec<u8>>;
 
-fn sources(root: &Path) -> Result<Source, ContractError> {
+pub(super) fn sources(root: &Path) -> Result<Source, ContractError> {
     let mut sources = BTreeMap::new();
     for &name in FILES {
         let file = match fs::File::open(root.join(name)) {

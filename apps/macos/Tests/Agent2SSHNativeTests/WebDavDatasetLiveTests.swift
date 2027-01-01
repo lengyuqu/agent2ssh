@@ -43,6 +43,63 @@ struct WebDavDatasetLiveTests {
         try #require(store.receipt?.status == .completed, "\(store.error ?? "")")
     }
 
+    @Test func externalChangesCoalesceIntoOneAutomaticPublication() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "automatic-changes" else { return }
+        let suite = "wdv16.auto." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try await endpoint("A", env)
+        let owner = WebDavStore(autoBackupDefaults: defaults)
+        owner.bindDataset(a.service, revision: a.revision, identity: "auto-a", isLocal: true) { true }
+        defer { owner.reset() }
+        await owner.loadIfNeeded()
+        let store = owner.dataset
+        try await apply(.join, using: store)
+        let bytes = try await a.daemon.eventBytes()
+        defer { bytes.task.cancel() }
+        var changes = 0
+        let reader = Task { @MainActor in
+            var parser = EventStreamParser()
+            for try await byte in bytes {
+                if let event = try parser.consume(byte), event.eventType == "webdav_local_changed" {
+                    owner.noteLocalChange(event)
+                    changes += 1
+                }
+            }
+        }
+        defer { reader.cancel() }
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<300 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try #require(condition(), "\(store.error ?? "timed out")")
+        }
+        await store.setAutomatic(true)
+        try await waitFor { !store.working && store.receipt == nil }
+        for (index, label) in ["first", "last"].enumerated() {
+            let writer = Process()
+            writer.executableURL = URL(fileURLWithPath: try #require(env["WDV16_CLI"]))
+            writer.environment = [
+                "AGENT2SSH_CONFIG_DIR": try #require(env["WDV16_A_DIR"]),
+                "AGENT2SSH_DAEMON_ADDR": try #require(env["WDV16_A_ADDR"]),
+                "AGENT2SSH_SECRETS_BACKEND": "encrypted", "AGENT2SSH_AUTO_UNLOCK": "0",
+            ]
+            writer.arguments = ["snippet", "save", "burst", "echo " + label]
+            writer.standardOutput = FileHandle.nullDevice
+            try writer.run()
+            writer.waitUntilExit()
+            try #require(writer.terminationStatus == 0)
+            try await waitFor { changes == index + 1 }
+            if index == 0 { try await Task.sleep(for: .milliseconds(800)) }
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(!store.working && store.receipt == nil)
+        try await waitFor { store.receipt?.syncEffect == .uploaded && !store.working }
+        #expect(changes == 2)
+    }
+
     @Test func firstConfigurationCanSaveAndJoin() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["WDV16_LIVE_PHASE"] == "first-setup" else { return }

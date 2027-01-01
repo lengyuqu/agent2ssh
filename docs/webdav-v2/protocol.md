@@ -68,6 +68,12 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 
 `CommitReceipt.status` describes execution. `sync_effect` describes actual effects: `unchanged`, `received`, `uploaded`, `merged`. `Status.state` describes current health. For example, a completed download leaves application pending, a confirmed upload can require local recovery, and a partial receive can leave a credential conflict. A noop may update operation metadata without a business write. Show `in_sync` only when all selected data is confirmed and pending items are resolved. Per-item baseline advances only after verified remote/local completion for that item. For an unresolved group retain the older base and each side's own values, while independent groups continue. Wrong package identity, authentication failure and malformed data stop the whole operation.
 
+## Local change notifications
+
+A daemon with `webdav.local_changes.v1` watches its configuration directory, including writes from separate CLI and MCP processes. It compares V2 objects under the local snapshot locks. The admin event stream emits `webdav_local_changed` with only the affected kinds in `data.kinds`. Applying a WebDAV transaction updates the comparison baseline under the same locks to prevent sync loops.
+
+While running, the macOS and Windows clients use their local stream and confirmed scope. Each matching event restarts one two-second timer. An independent ten-minute check covers remote changes and lost events. Startup checks and the existing review, pause and recovery gates still apply. Registered remote event streams cannot schedule a local sync.
+
 ## Conditional publication and failures
 
 Use `If-None-Match: *` to create a head only for an explicitly confirmed, unbound empty target. Use `If-Match` with a strong ETag on a known head. Revalidate on 412 and retire outdated decisions. A bound head that goes missing is `remote_missing`. A different dataset is `target_changed`. A cached 304 is usable only when the service, target, dataset, common baseline, local generation, material visibility and unresolved items allow it.

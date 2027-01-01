@@ -237,6 +237,13 @@ public sealed partial class MainWindow
         connection.EventOrder.Enqueue(evt.Id);
         if (connection.EventOrder.Count > 512) connection.EventIds.Remove(connection.EventOrder.Dequeue());
 
+        if (evt.EventType == "webdav_local_changed")
+        {
+            if (connection.Client == autoBackupSource)
+                autoSchedule.NoteLocalChange(evt, autoBackupPreference);
+            return;
+        }
+
         if (evt.EventType == "stream_connected")
         {
             if (connection.Gap) AddActivity(connection, $"{DateTime.Now:HH:mm:ss}    事件流已恢复，正在补查状态");

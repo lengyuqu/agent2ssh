@@ -5,6 +5,8 @@
 //! neither an operation ID nor a plan ID is an authorization grant.
 
 pub mod catalog;
+#[cfg(feature = "daemon")]
+pub mod changes;
 pub mod conflict;
 pub mod contract;
 pub(crate) mod coordinator;

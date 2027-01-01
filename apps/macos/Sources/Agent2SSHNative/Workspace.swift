@@ -697,6 +697,9 @@ final class Workspace {
         topology.attach(self)
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
+        remoteWorkflow.onLocalReady = { [weak self] in
+            Task { [weak self] in await self?.webdav.resumeLocalService() }
+        }
         webdav.dataset.onLocalChange = { [weak self] in self?.webDavDatasetDidChange() }
         tunnels.onConfigurationChanged = { [weak self] revision in
             self?.noteLocalWebDavChange(revision: revision)
@@ -1835,6 +1838,11 @@ final class Workspace {
     }
 
     func accept(_ event: DaemonEvent) {
+        // Only this workspace's loopback stream can schedule local sync.
+        if event.eventType == "webdav_local_changed" {
+            if remoteServiceName == nil { webdav.noteLocalChange(event) }
+            return
+        }
         guard review.record(event) else { return }
         // Notifications are a nudge, never a trigger: this only posts, it never
         // reads a session, refreshes output or decides anything.
@@ -3696,7 +3704,10 @@ final class Workspace {
     }
 
     private func noteLocalWebDavChange(revision: UUID) {
-        if isCurrentLocalWebDavBinding(revision: revision) { webdav.noteAutoBackupChange() }
+        guard isCurrentLocalWebDavBinding(revision: revision) else { return }
+        // Keep the old direct UI hint for older daemons or a disconnected stream.
+        guard !eventStreamOnline || !hostCapabilities.contains(WebDavStore.changeCapability) else { return }
+        webdav.noteAutoBackupChange()
     }
 
     func saveProxy(_ proxy: ProxyWrite, revision: UUID?) async throws -> HostProxy {

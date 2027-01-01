@@ -2,11 +2,15 @@
 """G5 regression gates. Real daemons and isolated, disposable loopback storage."""
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 from uuid import uuid4
 
 import live
@@ -28,6 +32,104 @@ class Regressions(Exchange):
             )
             self.assertEqual(self.action(service, "status")["state"], "in_sync")
         self.assertEqual(self.writes(), before)
+
+    def changes(self, service):
+        self.assertIn("webdav.local_changes.v1", service.health["capabilities"])
+        connection = HTTPConnection("127.0.0.1", service.port, timeout=live.TIMEOUT)
+        connection.request("GET", "/events/stream",
+                           headers={"Authorization": "Bearer " + service.token})
+        stream = connection.getresponse()
+        self.assertEqual(stream.status, 200)
+        events = Queue()
+
+        def read():
+            with stream:
+                for line in iter(stream.readline, b""):
+                    if not line.startswith(b"data:"):
+                        continue
+                    event = json.loads(line[5:])
+                    if event["event_type"] in ("stream_connected", "webdav_local_changed"):
+                        events.put(event["data"])
+
+        thread = Thread(target=read, daemon=True)
+        thread.start()
+        self.addCleanup(connection.close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(service.stop)
+        self.assertEqual(events.get(timeout=5)["message"], "event stream connected")
+        return events
+
+    def test_local_changes_cover_scope_on_first_configuration(self):
+        a = self.a
+        events = self.changes(a)
+        a.call("/host-groups", {"id": "team", "name": "Team", "color": "#ABCDEF", "sort_order": 2})
+        self.assertIn("group", events.get(timeout=5)["kinds"])
+        a.call("/proxies", {"id": "relay", "name": "Relay", "protocol": "http",
+                            "host": "192.0.2.24", "port": 8080})
+        self.assertIn("proxy", events.get(timeout=5)["kinds"])
+        a.call("/playbooks", {"name": "steps", "description": "fixture", "steps": ["echo example"]})
+        self.assertEqual(events.get(timeout=5), {"kinds": ["playbook"]})
+        prefs = a.directory / "app_preferences.json"
+        prefs.write_text('{"fixturePrivateSetting":true}', encoding="utf-8")
+        cli = self.helpers / ("agent2ssh.exe" if os.name == "nt" else "agent2ssh")
+        key = subprocess.check_output([cli, "keys", "generate", "observer"],
+                                      env=live.child_env(a.directory, a.port), text=True).strip()
+        with self.assertRaises(Empty):
+            events.get(timeout=0.6)
+        a.put_host({**PROFILE, "key_path": key, "tags": ["updated"]}, original=HOST)
+        changed = events.get(timeout=5)["kinds"]
+        self.assertIn("managed_key", changed)
+        self.assertIn("connection", changed)
+        prefs.write_text('{"closeWindowAction":"quit_application"}', encoding="utf-8")
+        self.assertEqual(events.get(timeout=5), {"kinds": ["preference"]})
+
+    def test_local_changes_after_unreadable_startup_snapshot(self):
+        a = self.a
+        a.stop()
+        snippets = a.directory / "snippets.json"
+        snippets.write_text("[", encoding="utf-8")
+        a.start()
+        events = self.changes(a)
+        snippets.write_text('[{"name":"fixed","command":"echo recovered"}]', encoding="utf-8")
+        self.assertIn("snippet", events.get(timeout=5)["kinds"])
+        a.call("/snippets", {"name": "fixed", "command": "echo next"})
+        self.assertEqual(events.get(timeout=5), {"kinds": ["snippet"]})
+
+    def test_local_changes_across_processes(self):
+        self.join()
+        a, b = self.a, self.b
+        events = self.changes(a)
+        peer = self.changes(b)
+        suffix = ".exe" if os.name == "nt" else ""
+        cli = self.helpers / ("agent2ssh" + suffix)
+        subprocess.run([cli, "snippet", "save", "one", "echo example"], check=True,
+                       env=live.child_env(a.directory, live.free_port()), capture_output=True, timeout=15)
+        self.assertEqual(events.get(timeout=5), {"kinds": ["snippet"]})
+        a.call("/snippets", {"name": "one", "command": "echo example"})
+        a.call("/snippets")
+        with self.assertRaises(Empty):
+            events.get(timeout=0.6)
+        a.call("/snippets/one", method="DELETE")
+        self.assertEqual(events.get(timeout=5), {"kinds": ["snippet"]})
+        mcp = live.Mcp(self.helpers / ("agent2ssh-mcp" + suffix), a.directory, a.port,
+                       source=live.MCP_SOURCES[0])
+        self.addCleanup(mcp.close)
+        binding = mcp.call("host_info", live.selection(HOST))["binding"]
+        receipt = mcp.call("memory_write", live.memory_write(
+            binding, uuid4().hex, "create", HOST, title="example", body="example"))
+        self.assertEqual(receipt["outcome"], "applied")
+        self.assertIn("memory", events.get(timeout=5)["kinds"])
+        self.patch(a, sudo="available")
+        self.assertIn("profile", events.get(timeout=5)["kinds"])
+        a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)
+        self.assertIn("credential", events.get(timeout=5)["kinds"])
+        self.apply(a, self.plan(a))
+        self.apply(b, self.plan(b))
+        self.assertEqual(self.info(b)["memory"]["count"], 1)
+        # A remote projection and the upload's own metadata must stay quiet.
+        for stream in (peer, events):
+            with self.assertRaises(Empty):
+                stream.get(timeout=0.8)
 
     def test_reenabling_credentials_after_narrow_sync_keeps_verified_revisions(self):
         a = self.a

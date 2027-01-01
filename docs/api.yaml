@@ -1259,6 +1259,7 @@ components:
             - session_closed
             - audit_rotated
             - config_changed
+            - webdav_local_changed
             - gate_changed
             - gate_rejected
             - limit_rejected
@@ -3609,6 +3610,7 @@ paths:
                       `redact.clipboard` advertises `POST /redact/clipboard` (copy-specific rules).
                       `config.snapshots` and `config.templates` advertise local config snapshot
                       management and built-in policy/limits templates. `webdav.dataset.v2` advertises dataset synchronization and encrypted history.
+                      `webdav.local_changes.v1` advertises change notifications over the admin event stream.
                       `containers.discover` advertises
                       `GET /containers/runtimes` and `GET /containers`.
                       `webhook.test` advertises `POST /webhook/test`, an
@@ -8920,6 +8922,10 @@ paths:
         the desktop Live Agent Activity panel to observe local daemon/session
         activity and streaming exec output. The stream ends when the daemon
         shuts down; an EOF alone does not distinguish shutdown from disconnection.
+        A daemon advertising `webdav.local_changes.v1` emits `webdav_local_changed`
+        for local changes to a configured V2 profile. Its `data.kinds` is an
+        array of changed V2 object kinds, with no paths, values or credentials.
+        This event is a hint for local clients and carries no sync authorization.
         `session_input` and `session_output` events contain source, session_id
         and byte counts only; PTY content is omitted because it may contain
         credentials. This does not redact session read responses, command audit,

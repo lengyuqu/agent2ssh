@@ -66,13 +66,16 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Verify WebDAV V2 deletion, clear and receipt recovery
+      - name: Verify WebDAV V2 change events, deletion, clear and receipt recovery
         run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features daemon --bin agent2ssh --bin agent2ssh-daemon
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features daemon --bin agent2ssh --bin agent2ssh-daemon --bin agent2ssh-mcp
           python3 -B scripts/host-context/webdav_v2_p1.py --helpers src-tauri/target/debug
 
       - name: Verify Swift, real SSH and the arm64 app
         run: apps/macos/scripts/verify-release.sh "$RUNNER_TEMP/macos-native" "$GITHUB_SHA"
+
+      - name: Verify automatic WebDAV sync with the native Swift client
+        run: python3 -B apps/macos/scripts/webdav-v2-native-live.py --helpers apps/macos/.build/rust/release
 
       - name: Package the verified ZIP and DMG
         run: |
@@ -131,6 +134,19 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           & './scripts/build.ps1' -OutputDirectory "$env:RUNNER_TEMP/win-x64"
           dotnet run --project Tests/VtTests.csproj --configuration Release
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Verify Windows WebDAV change notifications and native sync
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $helpers = Join-Path $env:RUNNER_TEMP 'win-x64/tools'
+          python -B scripts/host-context/webdav_v2_p1.py --helpers $helpers --case local_changes
+          Set-Location apps/windows
+          dotnet run --project Tests/VtTests.csproj --configuration Release --no-build -- --webdav-v2-live "$helpers/agent2ssh-daemon.exe" "$helpers/agent2ssh.exe" (Get-Command python.exe).Source scripts/fixture-webdav.py
 
       - name: Verify the Windows x64 package and build the EXE installer
         shell: pwsh

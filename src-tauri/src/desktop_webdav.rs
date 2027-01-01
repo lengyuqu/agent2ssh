@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use zeroize::Zeroizing;
 
-const DATASET_SETTINGS_FILE: &str = "webdav_v2.json";
+pub(crate) const DATASET_SETTINGS_FILE: &str = "webdav_v2.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -516,6 +516,8 @@ pub async fn save_dataset_config(
         }
         return Err(error);
     }
+    #[cfg(feature = "daemon")]
+    crate::webdav_v2::changes::configured();
     dataset_config_result(target)
 }
 

@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         if (autoBackupTimer != null) return;
 
         autoBackupTimer = DispatcherQueue.CreateTimer();
-        autoBackupTimer.Interval = TimeSpan.FromMilliseconds(350);
+        autoBackupTimer.Interval = autoSchedule.NextTick;
         autoBackupTimer.Tick += AutoBackupTick;
         BindAutoBackupClient(client);
         autoBackupTimer.Start();
@@ -79,12 +79,14 @@ public sealed partial class MainWindow
 
     private void OnAutoBackupMutation(DaemonClient source, string reason) => DispatcherQueue.TryEnqueue(() =>
     {
-        if (source == autoBackupSource) NotifyBackupChange(reason);
+        if (source != autoBackupSource) return;
+        NotifyBackupChange(reason);
     });
 
     internal void NotifyBackupChange(string reason)
     {
         if (autoBackupTimer == null || autoBackupSource == null || client != autoBackupSource || closed || exiting) return;
+        if (review?.Live == true && autoBackupSource.Supports(AutoBackupSchedule.ChangeCapability)) return;
         autoSchedule.Note(reason);
     }
 
@@ -129,6 +131,8 @@ public sealed partial class MainWindow
 
     private async void AutoBackupTick(DispatcherQueueTimer sender, object args)
     {
+        var interval = autoSchedule.NextTick;
+        if (sender.Interval != interval) sender.Interval = interval;
         if (closed || exiting || closeDialog) return;
         if (!WebDavOperationBusy && AutoBackupCanRead && (!editDialogOpen || refreshSyncedContext != null) && gateDialog == null &&
             autoSchedule.Take() is { } reason)

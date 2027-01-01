@@ -48,6 +48,12 @@ def main():
             subprocess.run(["swift", "test", "--package-path", str(macos), "--skip-build",
                             "--filter", "WebDavDatasetLiveTests"], check=True, env=environ, timeout=180)
 
+        def automatic_changes(self):
+            self.native("automatic-changes")
+            self.assertEqual(self.writes(), 2, "initial join and a single debounced publication")
+            self.apply(self.b, self.plan(self.b, "join"))
+            self.assertEqual(self.b.call("/snippets")[0]["command"], "echo last")
+
         def first_setup(self):
             # Exchange preconfigures both devices. Simulate a fresh client with
             # a new collection so no previously saved credential is available.
@@ -82,7 +88,7 @@ def main():
             self.assertEqual(self.writes(), 2, "the restarted locked peer made no HEAD writes")
 
     NativeExchange.helpers = helpers
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("first_setup"), NativeExchange("exercise_native"), NativeExchange("peer_rotation")]))
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("automatic_changes"), NativeExchange("first_setup"), NativeExchange("exercise_native"), NativeExchange("peer_rotation")]))
     return 0 if result.wasSuccessful() else 1
 
 

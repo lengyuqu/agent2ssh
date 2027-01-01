@@ -1950,6 +1950,9 @@ async fn health(
     );
     capabilities.push(agent2ssh::privilege_contract::EXEC_CAPABILITY.into());
     capabilities.push(webdav_dataset::CAPABILITY.into());
+    if agent2ssh::webdav_v2::changes::available() {
+        capabilities.push(agent2ssh::webdav_v2::changes::CAPABILITY.into());
+    }
     if local.0 {
         capabilities.push(agent2ssh::privilege_contract::HOSTS_CAPABILITY.into());
         capabilities.push(agent2ssh::host_context::routes::CONTEXT_CAPABILITY.into());
@@ -10315,6 +10318,13 @@ async fn main() -> anyhow::Result<()> {
             tracing::warn!(%error, "could not initialize connection bindings; SSH remains available");
         }
     }
+    let _webdav_changes = agent2ssh::webdav_v2::changes::start(&config_dir)
+        .map_err(|_| {
+            tracing::warn!(
+                "WebDAV local change monitor unavailable; periodic checks remain enabled"
+            )
+        })
+        .ok();
     let limits = load_execution_limits()?;
     // T2-16: Initialize the global prompt waiter for 2FA/OTP keyboard-interactive prompts
     let prompt_waiter = agent2ssh::prompt_waiter::PromptWaiter::new();

@@ -13,7 +13,10 @@ final class RemoteWorkflowStore {
     private var connectionError: String?
     private var refreshing = false
     var error: String? { selectionError ?? connectionError }
-    private(set) var busy = false
+    @ObservationIgnored var onLocalReady: (@MainActor () -> Void)?
+    private(set) var busy = false {
+        didSet { if !busy && active == nil { onLocalReady?() } }
+    }
     private(set) var needsReselection = false
 
     init(management: DaemonManagementCLI? = DaemonManagementCLI.bundled()) {
@@ -163,6 +166,7 @@ final class RemoteWorkflowStore {
         selectionError = nil
         connectionError = nil
         local.tabs.displayed = true
+        onLocalReady?()
     }
 
     func stop() {

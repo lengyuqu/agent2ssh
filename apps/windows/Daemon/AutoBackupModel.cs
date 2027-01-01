@@ -18,6 +18,20 @@ internal sealed class AutoBackupSchedule(TimeProvider clock)
     private TimeSpan Now => clock.GetElapsedTime(started);
 
     internal bool Queued => changeDue.HasValue;
+
+    // Keep ordinary UI refreshes inexpensive, but align the last tick with the
+    // earlier of the next refresh and the effective sync deadline.
+    internal TimeSpan NextTick
+    {
+        get
+        {
+            var refresh = TimeSpan.FromMilliseconds(350);
+            if ((changeDue ?? periodicDue) is not { } deadline) return refresh;
+            var remaining = deadline - Now;
+            if (remaining <= TimeSpan.Zero || remaining >= refresh) return refresh;
+            return remaining < TimeSpan.FromMilliseconds(16) ? TimeSpan.FromMilliseconds(16) : remaining;
+        }
+    }
     internal void Configure(bool enabled)
     {
         if (enabled) periodicDue ??= Now + Interval;
@@ -26,6 +40,18 @@ internal sealed class AutoBackupSchedule(TimeProvider clock)
             periodicDue = changeDue = null;
             change = null;
         }
+    }
+
+    internal const string ChangeCapability = "webdav.local_changes.v1";
+
+    internal void NoteLocalChange(DaemonEvent evt, AutoBackupPreference preference)
+    {
+        if (evt.EventType != "webdav_local_changed" || !preference.Scheduled ||
+            preference.Scope is not { } scope || evt.Data.ValueKind != JsonValueKind.Object ||
+            !evt.Data.TryGetProperty("kinds", out var kinds) || kinds.ValueKind != JsonValueKind.Array) return;
+        if (kinds.EnumerateArray().Any(kind => kind.ValueKind == JsonValueKind.String &&
+            scope.Contains(kind.GetString(), StringComparer.Ordinal)))
+            Note("本机同步内容变更");
     }
 
     internal void Note(string reason)
@@ -43,7 +69,8 @@ internal sealed class AutoBackupSchedule(TimeProvider clock)
         string reason = change ?? "十分钟周期";
         changeDue = null;
         change = null;
-        if (cycle <= now) periodicDue = now + Interval;
+        if (cycle <= now)
+            periodicDue = cycle + Interval * (1 + (long)((now - cycle) / Interval));
         return reason;
     }
 }
