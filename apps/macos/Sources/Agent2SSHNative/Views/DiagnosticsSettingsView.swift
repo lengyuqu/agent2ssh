@@ -271,7 +271,7 @@ struct DiagnosticsSettingsView: View {
     private func exportLog() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "agent2ssh-app.log.txt"
+        panel.nameFieldStringValue = "agent2ssh.log.txt"
         panel.message = L("保存脱敏后的 app.log 尾部")
         guard panel.runModal() == .OK, let url = panel.url else {
             workspace.diagnostics.noteExportResult(url: nil, written: false)

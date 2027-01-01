@@ -190,7 +190,7 @@ internal sealed partial class DaemonClient : IDisposable
         string version = (await Cli(cli, ct, "--version")).Split(' ')[1];
         var endpoint = LocalEndpoint();
         // Serialize the status -> start decision across local windows. The daemon
-        // still arbitrates its own PID record with other clients (CLI, Tauri).
+        // still arbitrates its own PID record with other clients (CLI, MCP).
         using var gate = new Semaphore(1, 1, $@"Local\Agent2SSHNative-{endpoint.Port}");
         while (!gate.WaitOne(0)) await Task.Delay(150, ct);
         try

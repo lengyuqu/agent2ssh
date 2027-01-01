@@ -868,8 +868,8 @@ fn discover_k8s_targets(binary: &std::path::Path) -> Result<Vec<ContainerDiscove
     Ok(targets)
 }
 
-/// What to discover, parsed from the CLI's `--runtime` flag or the Tauri
-/// command's arguments.
+/// What to discover, parsed from the CLI's `--runtime` flag or the daemon's
+/// `runtime` request field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeFilter {
     /// Every local runtime that is installed, plus Kubernetes.

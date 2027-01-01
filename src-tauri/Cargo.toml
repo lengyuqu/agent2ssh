@@ -1,26 +1,20 @@
 [package]
-name = "agent2ssh-app"
+name = "agent2ssh"
 version = "0.7.8"
 description = "SSH capability layer for general-purpose agents"
 authors = ["agent2ssh"]
 license = "Apache-2.0"
 edition = "2021"
 # The floor was 1.89 for `store.rs`'s `File::lock_shared`; sysinfo 0.40 is what
-# sets it now (the tauri plugins and tree-sitter want 1.90, the GTK pin would
-# want 1.92, sysinfo 0.40 wants 1.95). `clippy::incompatible_msrv` enforces the
-# declared floor for this crate's own code, so a dependency that demands more
-# shows up as a compile error here instead of on someone else's machine.
+# sets it now (tree-sitter wants 1.90, the GTK pin would want 1.92, sysinfo
+# 0.40 wants 1.95). `clippy::incompatible_msrv` enforces the declared floor for
+# this crate's own code, so a dependency that demands more shows up as a
+# compile error here instead of on someone else's machine.
 rust-version = "1.95"
-default-run = "agent2ssh-app"
 
 [lib]
 name = "agent2ssh"
 path = "src/lib.rs"
-
-[[bin]]
-name = "agent2ssh-app"
-path = "src/main.rs"
-required-features = ["tauri"]
 
 [[bin]]
 name = "agent2ssh"
@@ -43,14 +37,12 @@ path = "src/bin/agent2ssh-daemon-mach-lab.rs"
 required-features = ["daemon", "macos-mach-lab"]
 
 [features]
-default = ["tauri"]
-tauri = ["dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-dialog", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
+default = []
 daemon = ["dep:fs-notify", "dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:tracing", "dep:tracing-subscriber", "dep:tokio-tungstenite"]
 macos-mach-lab = []
 
 [build-dependencies]
 cc = "1"
-tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 fs-notify = { package = "notify", version = "8.2", optional = true }
@@ -64,11 +56,6 @@ flate2 = "1"
 glob = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-tauri = { version = "2", features = ["tray-icon"], optional = true }
-tauri-plugin-shell = { version = "2", optional = true }
-tauri-plugin-dialog = { version = "2", optional = true }
-tauri-plugin-updater = { version = "2", optional = true }
-tauri-plugin-single-instance = { version = "2", optional = true }
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "time", "io-util", "sync", "signal"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 axum = { version = "0.8", features = ["ws"], optional = true }
@@ -167,8 +154,6 @@ tempfile = "3"
 # G14: interactive terminal (`host open`) — Unix raw-mode (termios) and
 # Windows raw-mode (console API) for byte-stream stdin/stdout bridging.
 libc = "0.2"
-# B24/font: System font enumeration for terminal font selection.
-fontdb = "0.24"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [

@@ -12,8 +12,8 @@
 //! The backend owns a **dedicated** tokio runtime on its own threads. It must not
 //! borrow the daemon's runtime.
 //!
-//! - Synchronous callers (CLI, Tauri commands, the worker threads in
-//!   `forward.rs`) may call these methods directly.
+//! - Synchronous callers (CLI, the worker threads in `forward.rs`) may call
+//!   these methods directly.
 //! - **Code already running inside an async runtime must not call them.** The
 //!   facade blocks on its own runtime, and blocking a runtime thread is how you
 //!   deadlock or panic. Wrap the call in `tokio::task::spawn_blocking`.

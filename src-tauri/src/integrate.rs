@@ -2,9 +2,8 @@
 //! local AI-agent clients (Claude Code, Claude Desktop, Cursor, Codex, …) and
 //! install/update/uninstall the bundled Agent Skill (`skills/agent2ssh`).
 //!
-//! Shared by the CLI (`agent2ssh integrate …`) and the desktop MCP Agents
-//! panel; the Tauri layer in `tauri_commands/mcp_agent_config.rs` is a thin
-//! wrapper over this module.
+//! Shared by the CLI (`agent2ssh integrate …`) and the native clients' MCP
+//! agent settings.
 
 use crate::mcp_binding::{create_mcp_binding_key, mcp_binding_key_is_valid, MCP_BINDING_KEY_ENV};
 use anyhow::{anyhow, Context, Result};

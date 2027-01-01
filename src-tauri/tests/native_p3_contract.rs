@@ -641,9 +641,8 @@ fn pa11_config_snapshots_crud_restore_rollback_and_errors() {
 
 #[test]
 fn pa12_config_templates_list_apply_undo_unknown_and_rollback() {
-    include_str!("../../src/lib/config-templates.json"); // shared source exists
-    let shared: Value =
-        serde_json::from_str(include_str!("../../src/lib/config-templates.json")).unwrap();
+    include_str!("../src/config-templates.json"); // shared source exists
+    let shared: Value = serde_json::from_str(include_str!("../src/config-templates.json")).unwrap();
     let shared_templates = shared.as_array().expect("template array");
     assert_eq!(shared_templates.len(), 3);
 

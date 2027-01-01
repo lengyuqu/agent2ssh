@@ -177,9 +177,8 @@ pub fn parse_coded_error(s: &str) -> Option<(ErrorCode, serde_json::Value)> {
     Some((code, params))
 }
 
-/// Serialize CodedError as a string for Tauri command returns.
-/// Tauri expects errors to be serializable; we serialize as the wire-format
-/// string so the frontend can parse it with `parse_coded_error`.
+/// Serialize CodedError as its wire-format string, which callers can parse
+/// back with `parse_coded_error`.
 impl Serialize for CodedError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

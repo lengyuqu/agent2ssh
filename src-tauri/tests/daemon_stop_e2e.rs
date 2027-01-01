@@ -976,20 +976,6 @@ fn renamed_daemon_is_reported_healthy_but_not_unsafely_stopped() {
         serde_json::json!(!cfg!(target_os = "macos"))
     );
     assert_eq!(report["daemon"]["pid"], serde_json::json!(pid));
-    #[cfg(feature = "tauri")]
-    {
-        let status = agent2ssh::tauri_commands::daemon_status().expect("desktop status");
-        #[cfg(not(target_os = "macos"))]
-        assert!(status.running);
-        #[cfg(target_os = "macos")]
-        assert!(!status.running);
-        assert_eq!(status.pid, Some(pid));
-        assert!(agent2ssh::tauri_commands::daemon_stop().is_err());
-        assert_eq!(
-            std::fs::read_to_string(daemon.pid_file()).unwrap(),
-            pid.to_string()
-        );
-    }
     let cli = |action| {
         Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
             .args(["daemon", action])
@@ -1033,8 +1019,6 @@ fn renamed_daemon_is_reported_healthy_but_not_unsafely_stopped() {
     // A matching PID alone is not enough if this config has a different token.
     std::fs::write(daemon.dir.join("daemon.token"), "wrong-token").unwrap();
     assert_eq!(daemon_pid_state(pid), DaemonPidState::Unverified);
-    #[cfg(feature = "tauri")]
-    assert!(!agent2ssh::tauri_commands::daemon_status().unwrap().running);
     assert!(!cli("start").status.success());
     assert!(!cli("stop").status.success());
     assert_eq!(
@@ -1050,21 +1034,6 @@ fn renamed_daemon_is_reported_healthy_but_not_unsafely_stopped() {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     std::env::set_var(ADDR_ENV, silent.local_addr().unwrap().to_string());
     assert_eq!(daemon_pid_state(pid), DaemonPidState::Unverified);
-    #[cfg(feature = "tauri")]
-    {
-        let status = agent2ssh::tauri_commands::daemon_status().expect("desktop status");
-        assert!(!status.running);
-        // daemon_status no longer puts prose into `message`; the diagnosis
-        // verdict is the assertable fact. A live process with a silent health
-        // endpoint classifies as running-unhealthy, not stale.
-        let diagnosis = status.diagnosis.as_ref().expect("diagnosis report");
-        assert_eq!(
-            diagnosis.verdict,
-            agent2ssh::daemon_control::DaemonVerdict::RunningUnhealthy
-        );
-        #[cfg(not(target_os = "macos"))]
-        assert!(agent2ssh::tauri_commands::daemon_stop().is_err());
-    }
     assert!(!cli("start").status.success());
     if cfg!(target_os = "macos") {
         // Neither the name nor the silent HTTP endpoint is on the Mach path.
@@ -1131,23 +1100,6 @@ fn start_refuses_to_claim_an_existing_health_endpoint_without_a_pid_file() {
     let status = cli("status");
     assert!(String::from_utf8_lossy(&status.stdout).contains("no PID record"));
     assert!(!cli("stop").status.success());
-    #[cfg(feature = "tauri")]
-    {
-        let status = agent2ssh::tauri_commands::daemon_status().unwrap();
-        assert!(!status.running);
-        // The desktop message is "verdict: next step" now; assert the verdict
-        // and the record fact instead of interface prose.
-        let diagnosis = status.diagnosis.as_ref().expect("diagnosis report");
-        assert_eq!(
-            diagnosis.verdict,
-            agent2ssh::daemon_control::DaemonVerdict::Unverified
-        );
-        assert!(matches!(
-            diagnosis.record,
-            agent2ssh::daemon_control::DaemonPidRecord::Missing
-        ));
-        assert!(agent2ssh::tauri_commands::daemon_stop().is_err());
-    }
     let error =
         start_daemon_background(std::path::Path::new(env!("CARGO_BIN_EXE_agent2ssh-daemon")))
             .expect_err("must not start over an existing endpoint");
@@ -1254,18 +1206,6 @@ fn other_daemons_health_is_not_reported_as_our_pid() {
     let report = agent2ssh::diagnostics::generate_system_report().expect("diagnostics");
     assert_eq!(report["daemon"]["health_ok"], false);
     assert_eq!(report["daemon"]["health_endpoint_pid"], actual_pid);
-    #[cfg(feature = "tauri")]
-    {
-        let status = agent2ssh::tauri_commands::daemon_status().unwrap();
-        assert!(!status.running);
-        // The health endpoint names a different process than the record — the
-        // strongest evidence available, classified as unverified.
-        let diagnosis = status.diagnosis.as_ref().expect("diagnosis report");
-        assert_eq!(
-            diagnosis.verdict,
-            agent2ssh::daemon_control::DaemonVerdict::Unverified
-        );
-    }
     assert_eq!(
         std::fs::read_to_string(daemon.pid_file()).unwrap(),
         other_pid.to_string()
@@ -1319,8 +1259,6 @@ fn a_forged_endpoint_cannot_report_an_absent_pid_as_running() {
     });
     let state = daemon_pid_state(pid);
     let matches = daemon_matches_config(pid);
-    #[cfg(feature = "tauri")]
-    let desktop_status = agent2ssh::tauri_commands::daemon_status().unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
         .env(CONFIG_DIR_ENV, dir.path())
         .env(ADDR_ENV, std::env::var(ADDR_ENV).unwrap())
@@ -1333,18 +1271,6 @@ fn a_forged_endpoint_cannot_report_an_absent_pid_as_running() {
     std::env::remove_var(ADDR_ENV);
     assert_eq!(state, DaemonPidState::Unverified);
     assert!(!matches);
-    #[cfg(feature = "tauri")]
-    {
-        assert!(!desktop_status.running);
-        // A forged endpoint claiming the recorded PID while the OS says the
-        // process is absent is a contradiction, not a stale record: something
-        // answered, so the record stays classified as unverified.
-        let diagnosis = desktop_status.diagnosis.as_ref().expect("diagnosis report");
-        assert_eq!(
-            diagnosis.verdict,
-            agent2ssh::daemon_control::DaemonVerdict::Unverified
-        );
-    }
     assert!(status.status.success());
     // What the CLI must never do here is claim the forged endpoint proved a
     // live, healthy daemon. Normally the endpoint answers and the verdict is

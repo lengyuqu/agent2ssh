@@ -379,12 +379,11 @@ pub async fn session_list_core() -> Vec<(Uuid, String)> {
 /// This is what makes a fragmented write safe to authorize. A session write can
 /// end mid-line, so a caller that authorized only the bytes it just received
 /// would let a command be assembled across several writes and then run without
-/// ever being approved. Returning complete lines lets `session_write` (desktop)
-/// and the daemon's websocket handler authorize each command individually.
+/// ever being approved. Returning complete lines lets the daemon's websocket
+/// handler authorize each command individually.
 ///
-/// Shared by both surfaces — the splitter was previously duplicated verbatim in
-/// `tauri_commands.rs` and `bin/agent2ssh-daemon.rs`, which meant a fix here
-/// would have had to be made twice.
+/// Shared by every session surface; the splitter used to be duplicated per
+/// surface, which meant a fix here would have had to be made twice.
 pub fn split_completed_session_commands(pending: &str, input: &str) -> (Vec<String>, String) {
     let mut combined = String::with_capacity(pending.len() + input.len());
     combined.push_str(pending);

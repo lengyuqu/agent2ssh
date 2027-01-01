@@ -280,11 +280,10 @@ pub fn has_custom_algo_prefs() -> bool {
 
 /// Everything a caller needs to show the algorithm settings in one round trip.
 ///
-/// This lives here rather than beside the desktop command that first needed it,
-/// because the CLI and the daemon read and write these same three fields and the
-/// desktop's copy sat behind `feature = "tauri"` — compiled out of both of them.
-/// A second, same-shaped struct for those two surfaces is the "mirror of a live
-/// type" that A24's cleanup already had to delete once.
+/// This lives here rather than beside a single caller, because the CLI and the
+/// daemon read and write these same three fields and a per-surface copy would
+/// drift. A second, same-shaped struct is the "mirror of a live type" that
+/// A24's cleanup already had to delete once.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AlgoPrefsState {
     /// Preferences currently in effect for the next connection.

@@ -18,7 +18,7 @@ set -euo pipefail
 # 切到仓库根目录
 cd "$(dirname "$0")/.." || exit 1
 
-TAURI_DIR="src-tauri"
+RUST_DIR="src-tauri"
 DRY_RUN=""
 MAXSIZE=""
 DAYS=30
@@ -35,7 +35,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # cargo-sweep 作用于当前 crate 的 target 目录
-cd "$TAURI_DIR"
+cd "$RUST_DIR"
 
 if [[ -n "$MAXSIZE" ]]; then
   echo ">> cargo sweep: 将 target 体积控制在 ${MAXSIZE} 以内"

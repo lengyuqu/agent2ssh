@@ -5,8 +5,7 @@
 //! Before this module, process-wide state was scattered across ~13
 //! `OnceLock` statics in 11 different files (`store.rs`, `forward.rs`,
 //! `secrets.rs`, `events.rs`, `connection.rs`, `session.rs`, `approval.rs`,
-//! `risk_config.rs`, `diagnostics.rs`, `anomaly.rs`, `sftp_transfer.rs`,
-//! `tauri_commands.rs`).
+//! `risk_config.rs`, `diagnostics.rs`, `anomaly.rs`, `sftp_transfer.rs`).
 //!
 //! Problems with the scattered approach:
 //! - No single place to audit "what global state does the process hold?"
@@ -27,10 +26,10 @@
 //!
 //! ## Transport-agnostic Host (P2 #6)
 //!
-//! The `Host` enum abstracts over the transport layer: Tauri IPC (desktop),
-//! WebSocket (daemon), or CLI (headless). Engine code uses `Host::emit()`
-//! and `Host::state()` uniformly without knowing which transport it's
-//! running under.
+//! The `Host` enum abstracts over the transport layer: the WebSocket daemon,
+//! or a CLI one-shot (headless). Engine code uses `Host::emit()` and
+//! `Host::state()` uniformly without knowing which transport it's running
+//! under.
 //!
 //! ## ResourceReservation (P2 #9)
 //!
@@ -79,9 +78,6 @@ pub struct AppState {
     // sftp_transfer.rs — transfer cancellation flags
     pub transfer_cancels: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
 
-    // tauri_commands.rs — desktop session input buffers
-    pub desktop_session_buffers: TokioMutex<HashMap<Uuid, String>>,
-
     // anomaly.rs — error burst detection sliding window
     pub error_times: Mutex<std::collections::VecDeque<chrono::DateTime<chrono::Utc>>>,
     pub last_error_alert: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
@@ -126,10 +122,10 @@ pub struct AppState {
     pub lifecycle: Arc<Mutex<crate::lifecycle::LifecycleRegistry>>,
 
     // ── P2 #6: Transport-agnostic Host ─────────────────────────────────
-    /// The active transport mode (Tauri / Headless / Cli).
-    /// Set once at startup by the binary entry point (`run_tauri`,
-    /// daemon `main`, or CLI `main`). Engine code reads it via `host()`
-    /// to make transport-aware decisions without `#[cfg]` gates.
+    /// The active transport mode (Headless / Cli).
+    /// Set once at startup by the binary entry point (daemon `main`, or CLI
+    /// `main`). Engine code reads it via `host()` to make transport-aware
+    /// decisions instead of `#[cfg]` gates.
     pub host: RwLock<Host>,
 }
 
@@ -142,7 +138,6 @@ impl AppState {
             forwards: TokioMutex::new(HashMap::new()),
             connections: TokioMutex::new(Default::default()),
             transfer_cancels: Mutex::new(HashMap::new()),
-            desktop_session_buffers: TokioMutex::new(HashMap::new()),
             error_times: Mutex::new(std::collections::VecDeque::new()),
             last_error_alert: Mutex::new(None),
             diagnostic_lock: Mutex::new(()),
@@ -189,11 +184,10 @@ pub fn app_state() -> &'static AppState {
 }
 
 /// Get the active transport `Host`. Defaults to `Host::Cli` until a binary
-/// entry point (`run_tauri`, daemon `main`, etc.) calls `set_host()`.
+/// entry point (daemon `main`, etc.) calls `set_host()`.
 ///
-/// Engine code uses this to make transport-aware decisions without
-/// `#[cfg]` gates — e.g., `host().is_desktop()` to decide whether to
-/// push events to the Tauri frontend.
+/// Engine code uses this to make transport-aware decisions — e.g. whether
+/// an event sink is installed at all — without `#[cfg]` gates.
 pub fn host() -> std::sync::RwLockReadGuard<'static, Host> {
     app_state().host.read().unwrap_or_else(|p| p.into_inner())
 }
@@ -234,7 +228,7 @@ pub enum ResourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceOwner {
-    /// Desktop window label (Tauri).
+    /// Desktop window label.
     Window(String),
     /// Headless connection (daemon CLI / MCP).
     Headless(Uuid),
@@ -276,8 +270,8 @@ pub struct ResourceRecord {
 /// Transport-agnostic host context.
 ///
 /// Abstracts over the transport layer so engine code can emit events and
-/// access state without knowing whether it's running under Tauri (desktop),
-/// a WebSocket server (daemon), or a CLI one-shot.
+/// access state without knowing whether it's running under a WebSocket
+/// server (daemon) or a CLI one-shot.
 ///
 /// ## Usage
 ///
@@ -285,10 +279,6 @@ pub struct ResourceRecord {
 /// `app.emit(...)` to `host.emit(...)`. The `Host` enum handles the dispatch.
 #[derive(Clone)]
 pub enum Host {
-    /// Desktop: delegate to Tauri's AppHandle for IPC.
-    #[cfg(feature = "tauri")]
-    Tauri(tauri::AppHandle),
-
     /// Headless: emit via a sink closure, reach state via the global
     /// `app_state()`.
     Headless {
@@ -305,11 +295,6 @@ impl Host {
     /// Emit an event to whatever transport this Host represents.
     pub fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) {
         match self {
-            #[cfg(feature = "tauri")]
-            Host::Tauri(app) => {
-                use tauri::Emitter as _;
-                let _ = app.emit(event, payload);
-            }
             Host::Headless { sink } => {
                 let value = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
                 let _ = sink(event, value);
@@ -327,28 +312,13 @@ impl Host {
         app_state()
     }
 
-    /// Check if this host is the desktop (Tauri) variant.
-    #[cfg(feature = "tauri")]
-    pub fn is_desktop(&self) -> bool {
-        matches!(self, Host::Tauri(..))
-    }
-
-    /// Check if this host is the desktop (Tauri) variant.
-    #[cfg(not(feature = "tauri"))]
-    pub fn is_desktop(&self) -> bool {
-        false
-    }
-
     /// Return a string identifier for the transport, suitable for use
     /// as the `source` field in audit logs and events.
     ///
-    /// - `Host::Tauri` → `"desktop"`
     /// - `Host::Headless` → `"daemon"`
     /// - `Host::Cli` → `"cli"`
     pub fn transport_name(&self) -> &'static str {
         match self {
-            #[cfg(feature = "tauri")]
-            Host::Tauri(..) => "desktop",
             Host::Headless { .. } => "daemon",
             Host::Cli => "cli",
         }
@@ -402,24 +372,16 @@ mod tests {
         assert_eq!(events[0].1["ok"], true);
     }
 
-    /// `is_desktop()` asks about the *value*, not about whether the `tauri`
-    /// feature is compiled. The desktop app used to assume otherwise — its
-    /// startup comment claimed `is_desktop()` "returns true under
-    /// `#[cfg(feature = "tauri")]`" — so it never installed `Host::Tauri` and
-    /// every transport-aware read answered "cli". Pin the value-based
-    /// semantics that make a missed `set_host` visible.
+    /// The transport name is the value's, not a compile-time property:
+    /// a missed `set_host` shows up as `"cli"`.
     #[test]
-    fn transport_name_and_is_desktop_follow_the_value() {
+    fn transport_name_follows_the_value() {
         assert_eq!(Host::Cli.transport_name(), "cli");
-        assert!(!Host::Cli.is_desktop());
 
         let headless = Host::Headless {
             sink: Arc::new(|_event, _payload| true),
         };
         assert_eq!(headless.transport_name(), "daemon");
-        // A daemon Host answers false even in a build with `tauri` compiled in,
-        // which is exactly what makes the value the source of truth.
-        assert!(!headless.is_desktop());
     }
 
     /// `set_host` is what the binary entry points call once at startup, and it
@@ -432,7 +394,6 @@ mod tests {
             sink: Arc::new(|_event, _payload| true),
         });
         assert_eq!(host().transport_name(), "daemon");
-        assert!(!host().is_desktop());
         set_host(previous);
         assert_eq!(host().transport_name(), "cli");
     }

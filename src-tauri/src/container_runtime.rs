@@ -441,8 +441,8 @@ impl ResolvedRuntime {
 }
 
 /// Serialized description of one runtime's state on this host. Shared by the
-/// `containers runtime --json` CLI output and the `container_runtimes` Tauri
-/// command, so the desktop UI and the e2e harness read the same decision.
+/// `containers runtime --json` CLI output and the e2e harness, so both read
+/// the same decision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContainerRuntimeInfo {
     pub runtime: ContainerRuntime,

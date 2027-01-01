@@ -157,10 +157,10 @@ requires_approval = true
         );
     }
 
-    // V4-3: the desktop's built-in config templates (src/lib/configTemplates.ts)
+    // V4-3: the built-in config templates (src-tauri/src/config-templates.json)
     // ship hand-authored policy.toml content. These tests parse the exact same
     // strings against the real schema so a template can't silently ship invalid
-    // TOML — copy any edit to the TS templates back into these literals too.
+    // TOML — copy any edit to the template JSON back into these literals too.
     #[test]
     fn baseline_template_policy_parses() {
         let raw = r#"[risk.high]

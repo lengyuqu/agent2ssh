@@ -674,10 +674,8 @@ pub fn inspect_openssh_import(path: Option<&str>, preview: bool) -> Result<Known
     })
 }
 
-// The withdraw to `import_known_hosts_from_ssh`'s grant. Reached from two
-// places: `tauri_commands::forget_system_known_host`, which backs the "Forget
-// in OpenSSH known_hosts" action in Host Management, and the CLI's
-// `known-hosts forget`. The app-managed `known_hosts.json` store stays a
+// The withdraw to `import_known_hosts_from_ssh`'s grant. Reached from the
+// CLI's `known-hosts forget`. The app-managed `known_hosts.json` store stays a
 // separate thing — `remove_known_host_core` covers that — and the two are
 // deliberately not merged, because this one edits a file OpenSSH also writes.
 /// Finding 18: Remove a host entry from the system OpenSSH `~/.ssh/known_hosts`.

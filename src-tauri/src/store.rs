@@ -1596,9 +1596,8 @@ fn append_audit_record(
 /// or a control-plane action such as an SFTP transfer or a session open.
 ///
 /// `reason` carries the rejection/failure text and is also mirrored into
-/// `stderr` so the audit reader sees it in both places. This is the single
-/// implementation shared by `tauri_commands` and the daemon; both previously
-/// kept a private copy.
+/// `stderr` so the audit reader sees it in both places. Single implementation
+/// shared by the daemon and CLI surfaces; each previously kept a private copy.
 pub fn append_operation_audit(
     source: &str,
     host: &str,

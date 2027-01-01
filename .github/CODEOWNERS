@@ -13,17 +13,9 @@
 /src-tauri/Cargo.toml       @lengyuqu
 /src-tauri/Cargo.lock       @lengyuqu
 
-# 前端
-/src/                       @lengyuqu
-
 # CI / 发布 / 构建脚本
 /.github/workflows/         @lengyuqu
 /scripts/                   @lengyuqu
 
 # 文档
 /docs/                      @lengyuqu
-
-# 项目配置
-/package.json               @lengyuqu
-/tsconfig.json              @lengyuqu
-/vite.config.ts             @lengyuqu

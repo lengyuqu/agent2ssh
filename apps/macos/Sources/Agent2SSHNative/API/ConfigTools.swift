@@ -51,7 +51,7 @@ struct ConfigSnapshotDeleteResponse: Decodable, Equatable, Sendable {
 
 // MARK: - Built-in configuration templates (PA12, `config.templates`)
 
-/// The template definition is owned by the daemon (`src/lib/config-templates.json`);
+/// The template definition is owned by the daemon (`src-tauri/src/config-templates.json`);
 /// the client never hardcodes a template's name, description or file list.
 struct ConfigTemplateInfo: Decodable, Identifiable, Equatable, Sendable {
     let id: String

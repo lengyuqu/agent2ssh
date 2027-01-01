@@ -36,7 +36,7 @@ thread_local! {
 /// Set (or clear with `None`) the correlation id for the current thread.
 /// Diagnostic entries written from this thread are automatically tagged with a
 /// `trace_id` field, so one logical operation can be followed across log lines
-/// and across surfaces. Synchronous surfaces (CLI/MCP/Tauri) use this; the
+/// and across surfaces. Synchronous surfaces (CLI/MCP) use this; the
 /// daemon, being async, propagates its per-request id separately.
 pub fn set_trace_id(trace_id: Option<String>) {
     CURRENT_TRACE_ID.with(|cell| *cell.borrow_mut() = trace_id);
@@ -205,8 +205,8 @@ fn rotate_app_log_if_needed_unlocked(max_size_bytes: u64) -> Result<()> {
 /// Install a process-wide panic hook that records every panic to the diagnostic
 /// log (`app.log`) before delegating to the previous hook (so the default
 /// stderr/backtrace behavior is preserved). Idempotent per process — call once
-/// at the start of `main`/`run_tauri`. This makes otherwise-silent thread panics
-/// observable across all four surfaces, not just whatever happens to capture
+/// at the start of `main`. This makes otherwise-silent thread panics
+/// observable across every surface, not just whatever happens to capture
 /// stderr.
 pub fn install_panic_hook(component: &'static str) {
     static INSTALLED: OnceLock<()> = OnceLock::new();
@@ -557,7 +557,6 @@ pub fn generate_system_report() -> Result<serde_json::Value> {
     // 2. Application state
     let host = crate::app_state::host();
     let transport = host.transport_name().to_string();
-    let is_desktop = host.is_desktop();
     drop(host);
 
     // 3. Lifecycle resources
@@ -616,7 +615,6 @@ pub fn generate_system_report() -> Result<serde_json::Value> {
         "generated_at": Utc::now().to_rfc3339(),
         "version": crate::remote::PROTOCOL_VERSION,
         "transport": transport,
-        "is_desktop": is_desktop,
         "system": {
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -758,7 +756,7 @@ diagnostic_cooldown_secs = 60
 
         append_diagnostic_log("error", "cli", "cli failed", None).unwrap();
         append_diagnostic_log("error", "mcp", "mcp failed", None).unwrap();
-        append_diagnostic_log("error", "tauri", "tauri failed", None).unwrap();
+        append_diagnostic_log("error", "daemon", "daemon failed", None).unwrap();
 
         let alert_path = diagnostic_error_alert_path().unwrap();
         let first_alert = std::fs::read_to_string(&alert_path)

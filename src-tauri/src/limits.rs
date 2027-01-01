@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn shared_templates_parse_and_baseline_rates_match_defaults() {
         let templates: serde_json::Value =
-            serde_json::from_str(include_str!("../../src/lib/config-templates.json")).unwrap();
+            serde_json::from_str(include_str!("config-templates.json")).unwrap();
         let defaults = ExecutionLimitConfig::default();
         for template in templates.as_array().unwrap() {
             let config: ExecutionLimitConfig =

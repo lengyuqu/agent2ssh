@@ -4218,10 +4218,10 @@ pub async fn sftp_mkdir_exclusive_core_with_source(
 // The SFTP rename/remove cluster. Each operation comes in two shapes: a `_core`
 // wrapper that resolves the transport source itself, and a `_with_source`
 // variant that takes it from the caller. The CLI, the MCP server and the daemon
-// call the `_with_source` form directly; `tauri_commands.rs` wraps the same
-// shape for the desktop. All four are rated by `classify_risk_single`, which
-// mirrors the equivalent shell verbs for the synthetic `sftp <op> <path>`
-// strings these surfaces build — see the `sftp` branch there.
+// call the `_with_source` form directly. All of them are rated by
+// `classify_risk_single`, which mirrors the equivalent shell verbs for the
+// synthetic `sftp <op> <path>` strings these surfaces build — see the `sftp`
+// branch there.
 
 /// Finding 3: SFTP rename — rename a remote file or directory.
 pub async fn sftp_rename_core(

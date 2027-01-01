@@ -199,7 +199,7 @@ fn cli_path_status_with_message(message: String) -> Result<CliPathStatus, String
     })
 }
 
-// ── Desktop commands (behavior preserved from tauri_commands) ───────────────
+// ── CLI path status (served to the daemon's management route) ──────────────
 
 pub fn get_cli_path_status() -> Result<CliPathStatus, String> {
     cli_path_status_with_message("CLI PATH status loaded.".to_string())
@@ -712,7 +712,7 @@ mod tests {
         // `join_paths` emits the platform separator (`:` on Unix, `;` on
         // Windows), so this fails on Unix if the split character is wrong.
         // The helper is private to this module, so the test lives here rather
-        // than in the Tauri command tests that cannot name it.
+        // than in a test module that cannot name it.
         let dir = std::env::temp_dir();
         let raw = std::env::join_paths([dir.as_path(), Path::new("/no-such-agent2ssh-dir")])
             .unwrap()

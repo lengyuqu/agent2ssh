@@ -37,7 +37,7 @@ pub fn local_daemon_connect_addr() -> String {
 
 /// The base URL (`http://host:port`, no trailing slash) for the local daemon,
 /// derived from [`local_daemon_connect_addr`]. Use this everywhere a client
-/// surface (CLI/MCP/Tauri/webhook links) needs to reach the local daemon so a
+/// surface (CLI/MCP/webhook links) needs to reach the local daemon so a
 /// non-default `AGENT2SSH_DAEMON_ADDR` stays reachable end to end.
 pub fn local_daemon_url() -> String {
     format!("http://{}", local_daemon_connect_addr())
@@ -144,7 +144,7 @@ pub struct DaemonTokensFile {
     pub tokens: Vec<ScopedDaemonToken>,
 }
 
-/// Daemon info returned to clients (CLI, MCP, Tauri, Web)
+/// Daemon info returned to clients (CLI, MCP, Web)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonInfo {
     pub alias: String,

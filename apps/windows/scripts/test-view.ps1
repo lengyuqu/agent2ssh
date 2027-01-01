@@ -2,7 +2,7 @@
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$NamedShellFixture, [switch]$LocalPeerFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
-      [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
+      [int]$LifecycleRound, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
 
@@ -358,68 +358,6 @@ function Test-Lifecycle {
     if (!$app.WaitForExit(6000) -or $app.ExitCode) { throw 'WinUI did not close cleanly' }
     Wait-Review { (Preview-Pty $replacement 'w3-two').error -eq 'terminal is not connected' } 'Closed terminal still registered'
     Write-Host "PASS lifecycle $LifecycleRound / return, cancel close, independent close, isolated input, window close"
-}
-
-function Test-TauriHandoff {
-    Assert-Fixture
-    $dir = $env:AGENT2SSH_CONFIG_DIR
-    $hostsHash = (Get-FileHash -LiteralPath "$dir/hosts.json").Hash
-    # Inserting a saved command uses the same Tauri PTY input path and lets
-    # this check run through UI Automation even if Windows moves foreground.
-    $snippet = @{name='W5 handoff';command=('echo w5-tauri-handoff > w5-tauri-handoff' + [char]13)}
-    ConvertTo-Json -InputObject @($snippet) | Set-Content -LiteralPath "$dir/snippets.json" -Encoding utf8NoBOM
-    $info = [Diagnostics.ProcessStartInfo]::new($TauriExecutable)
-    $info.UseShellExecute = $false
-    $info.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $dir 'handoff-webview2'
-    $desktop = [Diagnostics.Process]::Start($info)
-    try {
-        for ($i=0; $i -lt 120 -and !$desktop.HasExited; $i++) {
-            $desktop.Refresh()
-            if ($desktop.MainWindowHandle -ne [IntPtr]::Zero) { break }
-            Wait-Ui 100
-        }
-        $hw = $desktop.MainWindowHandle
-        if ($hw -eq [IntPtr]::Zero) { throw 'Tauri window did not open' }
-        $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
-        [void][WindowProbe]::SetForegroundWindow($hw)
-        function Find-TauriButton([string]$pattern) {
-            $type = [System.Windows.Automation.PropertyCondition]::new(
-                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::Button)
-            foreach ($node in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$type)) {
-                $point = $node.Current.BoundingRectangle
-                if ($node.Current.Name -match $pattern -and !$point.IsEmpty -and $point.Width -gt 0) { return $node }
-            }
-        }
-        function Invoke-TauriButton([string]$pattern) {
-            Wait-Review { $null -ne (Find-TauriButton $pattern) } "Tauri control unavailable: $pattern"
-            $button = Find-TauriButton $pattern
-            $action = $null
-            if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$action)) {
-                $action.Invoke()
-            } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$action)) {
-                $action.Toggle()
-            } else {
-                throw "Tauri control has no invokable action: $($button.Current.Name)"
-            }
-        }
-        Invoke-TauriButton '^(Terminal|终端)$'
-        Invoke-TauriButton '^w3-one(?:\s|$)'
-        Wait-Review { $null -ne (Find-TauriButton '^Close session to w3-one|^关闭.*w3-one') } 'Tauri terminal opened'
-        Wait-Ui 1200
-        Invoke-TauriButton '^(Command snippets|命令片段)$'
-        Invoke-TauriButton '^(Insert|插入)(?:$| into focused terminal|到当前聚焦的终端)'
-        Assert-RemoteMarker 'w5-tauri-handoff' 'w5-tauri-handoff'
-        Invoke-TauriButton '^Close session to w3-one|^关闭.*w3-one'
-        Wait-Review { $null -eq (Find-TauriButton '^Close session to w3-one|^关闭.*w3-one') } 'Tauri terminal closed'
-        [void]$desktop.CloseMainWindow()
-        if (!$desktop.WaitForExit(8000) -or $desktop.ExitCode) { throw 'Tauri did not exit normally' }
-        if ((Get-FileHash -LiteralPath "$dir/hosts.json").Hash -ne $hostsHash) { throw 'The shared host configuration changed' }
-        Write-Host 'PASS Tauri used the same host configuration and executed verified PTY input'
-    } finally {
-        if (!$desktop.HasExited) { $desktop.Kill($true); $desktop.WaitForExit() }
-        $desktop.Dispose()
-    }
 }
 
 function Test-Review {
@@ -825,7 +763,6 @@ function Test-ChineseInput {
     Write-Host 'PASS Chinese composition, navigation, cancel, focus loss and four lines'
 }
 
-if ($TauriExecutable) { Test-TauriHandoff; return }
 if ($ManagementFixture) { . "$PSScriptRoot/management-view.ps1" }
 if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/tabs-view.ps1" }
 if ($SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/sftp-view.ps1" }

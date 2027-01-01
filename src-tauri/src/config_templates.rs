@@ -1,12 +1,12 @@
-//! Built-in configuration templates shared with the desktop frontend.
+//! Built-in configuration templates served by the daemon.
 //!
-//! The definitions live in `src/lib/config-templates.json` and are compiled
-//! into this crate with `include_str!`, so the TypeScript panel and the daemon
-//! `/config/templates` routes read the exact same three templates.
+//! The definitions live in `config-templates.json` beside this file and are
+//! compiled into the crate with `include_str!`, so the `/config/templates`
+//! routes and the tests read the exact same three templates.
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
-const TEMPLATES_JSON: &str = include_str!("../../src/lib/config-templates.json");
+const TEMPLATES_JSON: &str = include_str!("config-templates.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfigTemplate {

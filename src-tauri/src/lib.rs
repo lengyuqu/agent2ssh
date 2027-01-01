@@ -28,7 +28,6 @@ pub mod error_codes;
 pub mod events;
 pub mod exec_capture;
 pub mod execution_control;
-pub mod font_list;
 pub mod forward;
 pub mod gate;
 pub mod health;
@@ -79,9 +78,6 @@ pub mod webdav_sync;
 pub mod webdav_v2;
 pub mod win_proc;
 pub mod ws_drain;
-
-#[cfg(feature = "tauri")]
-pub mod tauri_commands;
 
 pub use anomaly::{
     detect_anomalies, load_anomaly_config, publish_anomalies, AnomalyConfig, AnomalyFinding,
@@ -225,6 +221,3 @@ pub use snippets::{
     add_snippet, load_snippets, remove_snippet, save_snippets, validate_snippet, Snippet,
 };
 pub use url_safety::{open_external_url, strip_ansi_escapes, validate_url_scheme};
-
-#[cfg(feature = "tauri")]
-pub use tauri_commands::run_tauri;

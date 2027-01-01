@@ -1,7 +1,7 @@
 #requires -Version 7.3
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [switch]$Window, [switch]$ViewOnly,
-      [switch]$Review, [switch]$Container, [switch]$Lifecycle, [string]$TauriExecutable,
+      [switch]$Review, [switch]$Container, [switch]$Lifecycle,
       [ValidateRange(1,20)][int]$LifecycleRounds=20, [switch]$Management, [string]$ManagementPython='python.exe',
       [switch]$Tabs, [switch]$LocalPeer, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace, [switch]$Switch,
       [switch]$P1, [switch]$Resume, [switch]$ResumeFault, [switch]$Large, [switch]$Broadcast, [switch]$BroadcastUi, [switch]$Session, [switch]$Recording, [switch]$Diagnostics, [switch]$Posture, [switch]$Playbook, [switch]$LocalEnv, [switch]$Agent, [switch]$Speed, [switch]$ApprovalPath, [switch]$ReviewFaultsOnly, [string]$SwitchOutput, [string]$P1Output)
@@ -13,14 +13,6 @@ if ($Management -and !$Container) { throw '-Management uses the isolated rotatab
 if ($Switch -and !$Container) { throw '-Switch uses two isolated OpenSSH containers' }
 $twoServers = $LocalPeer -or $SftpTabs -or $Splits -or $Workspace -or $Switch -or $P1 -or $Resume -or $ResumeFault -or $Large -or $Broadcast -or $BroadcastUi -or $Session -or $Recording -or $Diagnostics -or $Posture -or $Playbook -or $LocalEnv -or $Agent -or $Speed -or $ApprovalPath
 if ($twoServers -and !$Container) { throw '-SftpTabs, -Splits and -Workspace use two isolated OpenSSH containers' }
-if ($Lifecycle) {
-    if (!$TauriExecutable) { throw '-Lifecycle requires a Tauri Release executable for the handoff check' }
-    $TauriExecutable = (Resolve-Path -LiteralPath $TauriExecutable).Path
-    # Tauri Release allows the stock daemon endpoint in its WebView CSP.
-    if (Get-NetTCPConnection -State Listen -LocalPort 7722 -ErrorAction SilentlyContinue) {
-        throw 'The isolated handoff needs port 7722 to be free'
-    }
-}
 $test=[IO.Directory]::CreateTempSubdirectory('Agent2SSH-W3-').FullName
 function Get-LoopbackPort {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -202,11 +194,6 @@ default_tag_per_minute = 120
             if ((Invoke-RestMethod $healthUrl -NoProxy -TimeoutSec 3).pid -ne $expectedPid) {
                 throw "Shared daemon changed after round $round"
             }
-        }
-        $result = Invoke-FixtureProcess 'pwsh' ($viewArgs + @('-TauriExecutable',$TauriExecutable))
-        if ($result -ne 0) { throw "Tauri handoff check failed with code $result" }
-        if ((Invoke-RestMethod $healthUrl -NoProxy -TimeoutSec 3).pid -ne $expectedPid) {
-            throw 'Tauri handoff did not preserve the shared daemon'
         }
     } elseif ($Review -or $ReviewFaultsOnly) {
         # WR07: this suite drives approvals against a daemon on a non-default port. The app only
