@@ -49,7 +49,9 @@ struct M1600RegisteredSettingsTests {
             #expect(!other.availability.isEnabled)
         }
         #expect(Set(RemotePaletteModel.excludedTools.keys) == [
-            "ssh_load_tools", "ssh_events_subscribe", "local_environment_inspect", "local_task"
+            "ssh_load_tools", "ssh_events_subscribe", "local_environment_inspect", "local_task",
+            "ssh_host_info", "ssh_host_update", "ssh_memory_search", "ssh_memory_read",
+            "ssh_memory_write", "ssh_memory_history",
         ])
     }
 }
