@@ -28,6 +28,47 @@ class Regressions(Exchange):
             self.assertEqual(self.action(service, "status")["state"], "in_sync")
         self.assertEqual(self.writes(), before)
 
+    def test_local_history_after_local_deletion(self):
+        self.restore_deleted_host(publish_deletion=False)
+
+    def test_local_history_after_synced_deletion(self):
+        self.restore_deleted_host(publish_deletion=True)
+
+    def restore_deleted_host(self, *, publish_deletion):
+        a, b = self.a, self.b
+        a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)
+        self.patch(a, sudo="available")
+        self.add(a, "preserve this with the restored host")
+        self.join()
+        point = self.action(a, "local-backups")["backups"][0]
+        a.call(f"/hosts/{HOST}", method="DELETE")
+        self.assertNotIn(HOST, self.hosts(a))
+        if publish_deletion:
+            self.apply(a, self.plan(a))
+            self.apply(b, self.plan(b))
+            self.assertNotIn(HOST, self.hosts(b))
+        before = self.writes()
+        self.reconnect(a)
+        preview = self.plan(a, "restore_merge", download_id=point["download_id"])
+        receipt = self.apply(a, preview)
+        self.assertEqual(receipt["local"], "applied")
+        self.assertEqual(self.writes(), before)
+        self.assertIn(HOST, self.hosts(a))
+        self.assertTrue(self.hosts(a)[HOST].get("password"))
+        self.assertEqual(self.info(a)["memory"]["count"], 1)
+        self.assertEqual(self.info(a)["profile"]["sudo"], "available")
+        again = self.plan(a, "restore_merge", download_id=point["download_id"])
+        self.assertEqual(again["changes"]["received"], 0)
+        self.assertFalse(again["conflicts"])
+        # Only an explicitly applied new sync carries the replacement to B.
+        self.apply(a, self.plan(a))
+        self.apply(b, self.plan(b))
+        for s in a, b:
+            self.assertTrue(self.hosts(s)[HOST].get("password"))
+            self.assertEqual(self.info(s)["memory"]["count"], 1)
+            self.assertEqual(self.info(s)["profile"]["sudo"], "available")
+            self.assertEqual(self.apply(s, self.plan(s))["sync_effect"], "unchanged")
+
     def test_clear_login_is_a_change_not_a_missing_slot(self):
         a, b = self.a, self.b
         a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)

@@ -45,6 +45,26 @@ pub(crate) trait LocalDataset: Send + Sync {
         operation_id: OperationId,
     ) -> Result<bool, ContractError>;
 
+    fn protect(
+        &self,
+        _target: &ExpectedTarget,
+        _capture: &LocalCapture,
+        _operation: Operation,
+        _scope: &Scope,
+        _dataset: Dataset,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn local_history(
+        &self,
+        _target: &ExpectedTarget,
+        _id: DownloadId,
+        _scope: &Scope,
+    ) -> Result<Option<EncryptedPayload>, ContractError> {
+        Ok(None)
+    }
+
     fn history(
         &self,
         _: &ExpectedTarget,
@@ -128,6 +148,7 @@ struct Observation {
     observed_head: Option<Vec<u8>>,
     input: EncryptedPayload,
     history: bool,
+    offline: bool,
 }
 
 struct PlannedWork {
@@ -181,6 +202,33 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             }
             (bound, requested) => bound.or(requested),
         };
+        // A local restore is bound to this installation and target. It never
+        // reads or advances the remote head, even while replaying an apply.
+        if let Some(id) = download {
+            if let Some(mut input) =
+                self.local
+                    .local_history(&connection.target, id, &request.scope)?
+            {
+                let dataset = input.dataset.dataset_id;
+                if expected.is_some_and(|id| id != dataset) {
+                    return Err(ContractError::TargetChanged);
+                }
+                let capture =
+                    self.capture(&connection, dataset, &request.scope, request.operation)?;
+                merge::restore_retired(&mut input, &capture.view)?;
+                self.source
+                    .check_generation(&connection.target, connection.secrets.generation)?;
+                return Ok(Observation {
+                    connection,
+                    capture,
+                    input,
+                    history: true,
+                    offline: true,
+                    remote_head: RemoteHead::NewTarget,
+                    observed_head: None,
+                });
+            }
+        }
         let key = connection.secrets.sync_password.as_bytes();
         let verified = connection
             .remote
@@ -234,6 +282,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             observed_head,
             input,
             history,
+            offline: false,
         })
     }
 
@@ -747,12 +796,23 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             RemoteProgress::NotRequired {} => stored.remote.commit_id(),
             _ => return Err(ContractError::LocalRecoveryRequired),
         };
-        let remote = connection
-            .remote
-            .read_head(verified.map(|_| dataset_id), &verifier(key))
-            .await?;
-        if remote.as_ref().map(|object| object.identity.commit_id) != verified {
-            return Err(ContractError::RemoteChanged);
+        let local_archive = stored
+            .download_id
+            .map(|id| {
+                self.local
+                    .local_history(&connection.target, id, &stored.dto.scope)
+            })
+            .transpose()?
+            .flatten();
+        let offline = local_archive.is_some();
+        if !offline {
+            let remote = connection
+                .remote
+                .read_head(verified.map(|_| dataset_id), &verifier(key))
+                .await?;
+            if remote.as_ref().map(|object| object.identity.commit_id) != verified {
+                return Err(ContractError::RemoteChanged);
+            }
         }
         let observed_head = record
             .observed_head_digest
@@ -766,7 +826,9 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             .transpose()?;
         let history = stored.download_id.is_some();
         let seed = publication(stored, stored.preview_id);
-        let input = if let Some(download_id) = stored.download_id {
+        let mut input = if let Some(archive) = local_archive {
+            archive
+        } else if let Some(download_id) = stored.download_id {
             self.local.history(&connection.target, download_id)?
         } else {
             head_payload(
@@ -783,9 +845,13 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             &stored.dto.scope,
             stored.dto.operation,
         )?;
+        if offline {
+            merge::restore_retired(&mut input, &capture.view)?;
+        }
         let observation = Observation {
             connection,
             capture,
+            offline,
             remote_head: stored.binding()?.remote_head,
             observed_head,
             input,
@@ -1064,6 +1130,22 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
         }
         self.check_preview(&plan, &observation)?;
         let mut work = self.build_work(&plan, &observation, &request)?;
+        if plan.dto.operation != Operation::CreateBackup
+            && (work.local_business_changes || work.publication.is_some())
+        {
+            self.local
+                .protect(
+                    &observation.connection.target,
+                    &observation.capture,
+                    plan.dto.operation,
+                    &plan.dto.scope,
+                    empty_dataset(
+                        plan.dto.dataset_id,
+                        publication(&plan, request.operation_id),
+                    ),
+                )
+                .map_err(|_| ContractError::LocalBackupFailed)?;
+        }
         self.store.consume_plan(request.plan_id)?;
         let remote = if work.publication.is_some() {
             RemoteProgress::Pending {}
@@ -1155,7 +1237,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
                 }
                 Err(error) => return self.fail(&mut record, error),
             }
-        } else if work.local_needed {
+        } else if work.local_needed && !observation.offline {
             let remote = &observation.connection.remote;
             let key = observation.connection.secrets.sync_password.as_bytes();
             let current = match remote.read_head(expected_dataset, &verifier(key)).await {

@@ -64,8 +64,20 @@ struct WebDavDatasetLiveTests {
         #expect(!source.dirty)
         #expect(source.config?.expectedTarget.url == aConfig.expectedTarget.url)
         #expect(source.config?.syncPasswordConfigured == true)
+        let originalHosts = try await a.daemon.get([Agent2SSHNative.Host].self, "/hosts", revision: a.revision)
         try await apply(.join, using: source)
         #expect(source.receipt?.syncEffect == .uploaded)
+
+        await source.loadLocalHistory()
+        #expect(source.localHistory?.limit == 20)
+        let point = try #require(source.localHistory?.backups.first)
+        #expect(point.connections == originalHosts.count)
+        await source.previewLocal(point, replace: false)
+        #expect(source.preview?.plan.operation == .restoreMerge)
+        #expect(source.preview?.plan.changes.published == 0)
+        source.cancelConfirmations()
+        await source.loadLocalHistory(limit: 7)
+        #expect(source.localHistory?.limit == 7)
 
         await peer.prepare(.join)
         let cancelled = try #require(peer.preview?.id)
@@ -157,6 +169,28 @@ struct WebDavDatasetLiveTests {
         let undone = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
         #expect(!undone.entries.contains(where: { $0.title == "History-only" }))
         #expect(undone.entries.contains(where: { $0.title == "Peer-only" }))
+
+        await peer.loadLocalHistory()
+        let localPoint = try #require(peer.localHistory?.backups.first(where: { $0.scope == [.memory] }))
+        let extra = HostContextModel(host: "portable", api: b.context)
+        await extra.load(.memory)
+        extra.newEntry()
+        extra.draft?.content = .init(title: "After snapshot", body: "Only on this device")
+        await extra.writeMemory(.create)
+        try #require(extra.changeCount == 1)
+        await peer.previewLocal(localPoint, replace: true)
+        let localPlan = try #require(peer.preview?.plan)
+        for item in localPlan.conflicts {
+            if let choice = item.decisions.first(where: { $0.type == .useRemote }) {
+                peer.choose(choice, for: item, planId: localPlan.id)
+            }
+        }
+        await peer.applyPreview(localPlan.id)
+        #expect(peer.receipt?.local == "applied")
+        #expect(!peer.automaticRequested)
+        let fromLocal = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
+        #expect(fromLocal.entries.contains(where: { $0.title == "Peer-only" }))
+        #expect(!fromLocal.entries.contains(where: { $0.title == "After snapshot" }))
     }
 
     @Test func peerRotationResolvesOnlyTheOriginalUploadAndRequiresPreview() async throws {

@@ -149,6 +149,23 @@ components:
       description: Bearer token from `~/.agent2ssh/daemon.token` or a scoped token configured in `~/.agent2ssh/daemon_tokens.toml`.
 
   schemas:
+    WebDavLocalHistory:
+      type: object
+      required: [limit, backups]
+      properties:
+        limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        backups:
+          type: array
+          items:
+            type: object
+            required: [download_id, created_at, operation, scope, objects, connections]
+            properties:
+              download_id: { type: string, format: uuid, description: Local reference for a restore plan on the original target. }
+              created_at: { type: string, format: date-time }
+              operation: { $ref: '#/components/schemas/WebDavDatasetAction' }
+              scope: { $ref: '#/components/schemas/WebDavDatasetScope' }
+              objects: { type: integer, minimum: 0 }
+              connections: { type: integer, minimum: 0 }
     WebDavDatasetTarget:
       type: object
       additionalProperties: false
@@ -14832,7 +14849,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         "412":
-          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          description: A prerequisite failed. local_backup_failed stops the operation before publication and local application. Check the local history files and available storage, then retry.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -14990,6 +15007,46 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/local-backups:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    get:
+      summary: List automatic restore points for the saved target on this installation
+      description: Requires a local unrestricted administrator. Does not contact WebDAV.
+      responses:
+        "200":
+          description: Local versions, newest first.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavLocalHistory' }
+        "403":
+          description: Local administrator required.
+    put:
+      summary: Set per-target local retention and trim the oldest excess versions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_target, limit]
+              properties:
+                expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+                limit: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: Updated local versions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavLocalHistory' }
+        "400":
+          description: Invalid retention limit or request.
+        "403":
+          description: Local administrator required.
+        "409":
+          description: Saved target or service instance changed.
 
   /webdav/v2/backups:
     parameters:

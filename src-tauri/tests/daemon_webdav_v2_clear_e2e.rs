@@ -389,3 +389,260 @@ fn missing_corrupt_or_locked_login_and_failed_writes_do_not_publish_a_clear() {
     b.assert_slots(false, false, false);
     assert_eq!(dav.head_puts(), before + 1);
 }
+
+const HISTORY: &str = "/webdav/v2/local-backups";
+
+#[test]
+fn local_history_survives_restart_and_restores_without_contacting_dav() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dav = runtime.block_on(Dav::start(Behavior::default()));
+    let mut a = Device::prepare(&dav);
+    a.put_login(FIRST, true);
+    let plan = a.plan("join");
+    let list = a.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(list, json!({"limit":20,"backups":[]}));
+    assert_eq!(a.apply(&plan, json!([]))["status"], "completed");
+    assert_eq!(a.sync()["sync_effect"], "unchanged");
+    let initial = a.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(initial["backups"].as_array().unwrap().len(), 1);
+    let first = &initial["backups"][0];
+    assert_eq!(first["connections"], 1);
+    assert_eq!(first["operation"], "join");
+    a.put_login(REPLACEMENT, false);
+    assert_eq!(a.sync()["sync_effect"], "uploaded");
+    a.restart();
+    dav.drain_calls();
+    let entries = a.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(entries["backups"][1], *first);
+    let input = json!({"operation":"restore_merge", "expected_target":a.target,
+        "scope":first["scope"],"download_id":first["download_id"]});
+    let plan = a.request(Method::POST, "/webdav/v2/plan", input.clone());
+    let mut expanded = input.clone();
+    expanded["scope"] = json!(["memory"]);
+    assert_eq!(
+        a.call(Method::POST, "/webdav/v2/plan", expanded).status(),
+        400
+    );
+    let conflicts = plan["conflicts"].as_array().unwrap();
+    assert!(
+        conflicts
+            .iter()
+            .any(|c| c["reason"] == "credential_changed"),
+        "{plan}"
+    );
+    let decisions = conflicts
+        .iter()
+        .map(|c| {
+            json!({
+                "conflict_id": c["conflict_id"],
+                "choice": {"type": "use_remote"}
+            })
+        })
+        .collect::<Vec<_>>();
+    let old = a.disk()["hosts"][0]["password"].clone();
+    let restored = a.apply(&plan, json!(decisions));
+    assert_eq!(restored["local"], "applied", "{restored}");
+    assert_ne!(a.disk()["hosts"][0]["password"], old);
+    a.assert_slots(true, false, false);
+    assert!(dav.drain_calls().is_empty());
+    // Immediately before restoring, the current content was identical
+    // to the latest upload's restore point.
+    assert_eq!(a.request(Method::GET, HISTORY, Value::Null), entries);
+    let response = a.request(
+        Method::PUT,
+        HISTORY,
+        json!({"expected_target":a.target,"limit":1}),
+    );
+    assert_eq!(response["limit"], 1);
+    assert_eq!(a.call(Method::POST, "/webdav/v2/plan", input).status(), 404);
+    assert!(dav.drain_calls().is_empty());
+    assert_eq!(response["backups"].as_array().unwrap().len(), 1);
+    // At limit one the selected source is evicted by the protective
+    // backup. It must remain usable through the restore itself.
+    let source = &response["backups"][0];
+    let restore = a.request(
+        Method::POST,
+        "/webdav/v2/plan",
+        json!({
+            "operation": "restore_merge", "expected_target": a.target,
+            "scope": source["scope"], "download_id": source["download_id"]
+        }),
+    );
+    let decisions = restore["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| json!({"conflict_id":c["conflict_id"], "choice":{"type":"use_remote"}}))
+        .collect::<Vec<_>>();
+    assert_eq!(a.apply(&restore, json!(decisions))["local"], "applied");
+    let current = a.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(current["backups"].as_array().unwrap().len(), 1);
+    assert_ne!(current["backups"][0]["download_id"], source["download_id"]);
+    assert_eq!(current["backups"][0]["operation"], "restore_merge");
+    assert!(dav.drain_calls().is_empty());
+    assert_eq!(
+        a.call(
+            Method::PUT,
+            HISTORY,
+            json!({"expected_target":a.target,"limit":0})
+        )
+        .status(),
+        400
+    );
+    assert_eq!(
+        a.call(
+            Method::PUT,
+            HISTORY,
+            json!({"expected_target":a.target,"limit":101})
+        )
+        .status(),
+        400
+    );
+}
+
+#[test]
+fn local_history_failure_prevents_publication() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dav = runtime.block_on(Dav::start(Behavior::default()));
+    let a = Device::prepare(&dav);
+    a.put_login(FIRST, true);
+    let plan = a.plan("join");
+    let path = a.daemon.dir.join("webdav-v2/history");
+    fs::write(&path, b"obstruction").unwrap();
+    let response = a.call(
+        Method::POST,
+        "/webdav/v2/apply",
+        json!({
+            "plan_id":plan["plan_id"], "confirmed_scope":plan["scope"],
+            "operation_id":Uuid::new_v4(),"decisions":[]
+        }),
+    );
+    assert_eq!(
+        response.json::<Value>().unwrap()["code"],
+        "local_backup_failed"
+    );
+    assert_eq!(dav.head_puts(), 0);
+    fs::remove_file(path).unwrap();
+    assert_eq!(a.apply(&plan, json!([]))["status"], "completed");
+}
+
+#[test]
+fn rolling_history_keeps_twenty_encrypted_versions_and_protects_before_receiving() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dav = runtime.block_on(Dav::start(Behavior::default()));
+    let a = Device::prepare(&dav);
+    let b = Device::prepare(&dav);
+    a.put_login(FIRST, true);
+    join(&a, &b);
+    let initial = a.request(Method::GET, HISTORY, Value::Null);
+    let oldest = &initial["backups"][0]["download_id"];
+    for i in 1..=20 {
+        a.put_login(&format!("{REPLACEMENT}-{i}"), false);
+        assert_eq!(a.sync()["sync_effect"], "uploaded");
+    }
+    let list = a.request(Method::GET, HISTORY, Value::Null);
+    let entries = list["backups"].as_array().unwrap();
+    assert_eq!(entries.len(), 20);
+    assert!(!entries.iter().any(|entry| entry["download_id"] == *oldest));
+    let history_dir = fs::read_dir(a.daemon.dir.join("webdav-v2/history"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let files = fs::read_dir(&history_dir)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(files.len(), 21, "twenty archives plus encrypted index");
+    for file in files {
+        let bytes = fs::read(file.path()).unwrap();
+        for marker in [HOST, FIRST, REPLACEMENT, SYNC] {
+            assert!(!bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes()));
+        }
+    }
+    let original = b.disk();
+    let path = b.daemon.dir.join("webdav-v2/history");
+    let saved = path.with_extension("saved");
+    if path.exists() {
+        fs::rename(&path, &saved).unwrap();
+    }
+    fs::write(&path, b"obstruction").unwrap();
+    let plan = b.plan("sync");
+    let rejected = b.call(
+        Method::POST,
+        "/webdav/v2/apply",
+        json!({
+            "plan_id":plan["plan_id"], "confirmed_scope":plan["scope"],
+            "operation_id":Uuid::new_v4(),"decisions":[]
+        }),
+    );
+    assert_eq!(rejected.status(), 412);
+    assert_eq!(
+        rejected.json::<Value>().unwrap()["code"],
+        "local_backup_failed"
+    );
+    assert_eq!(b.disk(), original);
+    fs::remove_file(&path).unwrap();
+    if saved.exists() {
+        fs::rename(&saved, &path).unwrap();
+    }
+    let before = b.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(b.apply(&plan, json!([]))["sync_effect"], "received");
+    let after = b.request(Method::GET, HISTORY, Value::Null);
+    assert_eq!(after["backups"][0]["operation"], "sync");
+    assert_ne!(
+        before["backups"][0]["download_id"],
+        after["backups"][0]["download_id"]
+    );
+}
+
+#[test]
+fn missing_history_index_cannot_discard_prior_versions_or_publish() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dav = runtime.block_on(Dav::start(Behavior::default()));
+    let a = Device::prepare(&dav);
+    a.put_login(FIRST, true);
+    a.apply(&a.plan("join"), json!([]));
+    let history = a.request(Method::GET, HISTORY, Value::Null);
+    let dir = fs::read_dir(a.daemon.dir.join("webdav-v2/history"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let file = dir.join(format!(
+        "{}.bin",
+        history["backups"][0]["download_id"].as_str().unwrap()
+    ));
+    let original = fs::read(&file).unwrap();
+    let index = dir.join("index.bin");
+    let saved = fs::read(&index).unwrap();
+    fs::remove_file(&index).unwrap();
+    a.put_login(REPLACEMENT, false);
+    let plan = a.plan("sync");
+    let writes = dav.head_puts();
+    let response = a.call(
+        Method::POST,
+        "/webdav/v2/apply",
+        json!({
+            "plan_id": plan["plan_id"], "confirmed_scope": plan["scope"],
+            "operation_id": Uuid::new_v4(), "decisions": []
+        }),
+    );
+    assert!(
+        file.exists(),
+        "an index loss must never erase prior backups"
+    );
+    assert_eq!(
+        response.json::<Value>().unwrap()["code"],
+        "local_backup_failed"
+    );
+    assert_eq!(dav.head_puts(), writes);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    fs::write(index, saved).unwrap();
+    assert_eq!(a.request(Method::GET, HISTORY, Value::Null), history);
+    assert_eq!(a.apply(&plan, json!([]))["sync_effect"], "uploaded");
+}

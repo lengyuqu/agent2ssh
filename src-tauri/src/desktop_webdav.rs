@@ -1659,7 +1659,7 @@ fn dataset_base(raw: &str) -> Result<reqwest::Url, DatasetError> {
     Ok(url)
 }
 
-fn dataset_operation_root(root: &Path) -> PathBuf {
+pub(crate) fn dataset_operation_root(root: &Path) -> PathBuf {
     root.join("webdav-v2").join("operations")
 }
 

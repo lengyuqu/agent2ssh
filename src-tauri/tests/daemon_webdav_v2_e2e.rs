@@ -122,6 +122,8 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
     for (method, path, body) in [
         (Method::GET, "/webdav/v2/config", None),
         (Method::GET, "/webdav/v2/backups", None),
+        (Method::GET, "/webdav/v2/local-backups", None),
+        (Method::PUT, "/webdav/v2/local-backups", Some(json!({}))),
         (Method::POST, "/webdav/v2/undo", Some(json!({}))),
         (Method::PUT, "/webdav/v2/config", Some(json!({}))),
         (Method::POST, "/webdav/v2/plan", Some(json!({}))),

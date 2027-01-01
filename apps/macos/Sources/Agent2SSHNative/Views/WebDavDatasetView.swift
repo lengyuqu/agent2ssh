@@ -3,6 +3,8 @@ import SwiftUI
 struct WebDavDatasetView: View {
     let workspace: Workspace
     private var store: WebDavDatasetStore { workspace.webdav.dataset }
+    @State private var localVersionID: UUID?
+    @State private var historyLimit = 20
     @State private var backupID = ""
     @State private var receiptID = ""
     @State private var legacyDownloadID = ""
@@ -18,6 +20,7 @@ struct WebDavDatasetView: View {
                     configuration
                     if store.config != nil {
                         syncControls
+                        if store.isLocal { localHistory }
                         history
                     }
                     status
@@ -190,6 +193,65 @@ struct WebDavDatasetView: View {
         }
     }
 
+    private var localHistory: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Text(L("本机自动备份")).font(.headline)
+            Text(L("同步有变更时先在本机备份。恢复前可预览差异，确认后暂停自动同步，云端不变。"))
+                .font(.caption).foregroundStyle(.secondary)
+            Button(L("读取本机历史")) {
+                Task {
+                    await store.loadLocalHistory()
+                    if let list = store.localHistory {
+                        historyLimit = list.limit
+                        localVersionID = list.backups.first?.id
+                    }
+                }
+            }
+            .accessibilityIdentifier("webdav-v2-local-history")
+            if let list = store.localHistory {
+                HStack {
+                    Stepper(L("保留 \(historyLimit) 份"), value: $historyLimit, in: 1...100)
+                        .fixedSize()
+                    Button(L("保存保留数量")) { Task { await store.loadLocalHistory(limit: historyLimit) } }
+                        .disabled(historyLimit == list.limit)
+                }
+                if historyLimit < list.backups.count {
+                    Text(L("保存后将删除最早的 \(list.backups.count - historyLimit) 份本机备份。"))
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                if list.backups.isEmpty { Text(L("暂无本机备份。")).foregroundStyle(.secondary) }
+                if let entry = list.backups.first(where: { $0.id == localVersionID }) ?? list.backups.first {
+                    Picker(L("本机版本"), selection: Binding(
+                        get: { entry.id }, set: { localVersionID = $0 }
+                    )) {
+                        ForEach(list.backups) { item in
+                            Text(Self.localTime(item.createdAt)).tag(item.id)
+                        }
+                    }
+                    .accessibilityIdentifier("webdav-v2-local-versions")
+                    Text(L("\(entry.connections) 个连接 · \(entry.objects) 个对象")).font(.caption)
+                    Text(entry.scope.map(\.title).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(L("预览合并恢复…")) { Task { await store.previewLocal(entry, replace: false) } }
+                            .accessibilityIdentifier("webdav-v2-local-merge")
+                        Button(L("预览替换恢复…")) { Task { await store.previewLocal(entry, replace: true) } }
+                            .accessibilityIdentifier("webdav-v2-local-replace")
+                    }
+                    .disabled(store.legacyAutoActive || !store.selectedScope.contains(where: entry.scope.contains))
+                }
+            }
+        }
+        .disabled(!store.canAct)
+    }
+
+    private static func localTime(_ raw: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        return date?.formatted(date: .abbreviated, time: .standard) ?? raw
+    }
+
     private var history: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
@@ -348,6 +410,9 @@ struct WebDavDatasetView: View {
     private func preview(_ plan: WebDavDatasetPlan) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(plan.operation.title).font(.headline)
+            if let source = store.preview?.localVersion {
+                Text(L("本机版本 · \(Self.localTime(source.createdAt))")).font(.subheadline)
+            }
             Text(workspace.settingsConfirmation(plan.expectedTarget.displayDestination))
                 .font(.callout).textSelection(.enabled)
             if plan.operation == .restoreReplaceScope {
@@ -394,7 +459,8 @@ struct WebDavDatasetView: View {
             )) {
                 Text(L("稍后处理")).tag(nil as WebDavDatasetChoice?)
                 ForEach(conflict.decisions.filter { $0.type != .deferred }, id: \.self) { choice in
-                    Text(choice.title).tag(Optional(choice))
+                    Text(plan.operation.isRestore && choice.type == .useRemote ? L("使用备份版本") : choice.title)
+                        .tag(Optional(choice))
                 }
             }
             .accessibilityIdentifier("webdav-v2-conflict-\(conflict.id.uuidString.lowercased())")

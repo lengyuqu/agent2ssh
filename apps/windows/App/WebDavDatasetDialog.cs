@@ -39,6 +39,11 @@ internal sealed class WebDavDatasetDialog
     private readonly TextBox downloadId = Input("下载 ID", "WebDavV2DownloadId");
     private readonly TextBox sourceId = Input("备份 ID / 旧版下载 ID / 旧 CLI URL", "WebDavV2SourceId");
     private readonly TextBox operationId = Input("操作 ID", "WebDavV2OperationId");
+    private readonly ComboBox localVersions = Id(new ComboBox { Header = "本机版本", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2LocalVersions");
+    private readonly TextBox localLimit = Input("保留份数（1–100）", "WebDavV2LocalLimit");
+    private readonly Expander localSection = Id(new Expander { Header = "本机自动备份", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2LocalHistory");
+    private readonly StackPanel localPane = new() { Spacing = 8 };
+    private readonly TextBlock localScope = Text("", "WebDavV2LocalScope");
     private readonly ComboBox backups = Id(new ComboBox { Header = "云端备份历史", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Backups");
     private readonly ComboBox actions = Id(new ComboBox { Header = "操作", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Action");
     private readonly ComboBox sources = Id(new ComboBox { Header = "下载来源", HorizontalAlignment = HorizontalAlignment.Stretch }, "WebDavV2Source");
@@ -52,6 +57,7 @@ internal sealed class WebDavDatasetDialog
     private DatasetConfig? config;
     private DatasetStatus? health;
     private DatasetPlan? plan;
+    private DatasetLocalVersion? plannedVersion;
     private DatasetPlan? confirmedSync;
     private DatasetDownload? download;
     private DatasetJournalEntry? pending;
@@ -125,6 +131,31 @@ internal sealed class WebDavDatasetDialog
             scopePanel.Children.Add(Row(scopes.Skip(offset).Take(3).Cast<UIElement>().ToArray()));
         foreach (var box in scopes) { box.Checked += (_, _) => Invalidate(); box.Unchecked += (_, _) => Invalidate(); }
         panel.Children.Add(new Expander { Header = "同步范围（默认包含凭据）", Content = scopePanel, HorizontalAlignment = HorizontalAlignment.Stretch });
+
+        if (route.Local)
+        {
+            var reload = Button("读取本机历史", "WebDavV2LoadLocal", () => LocalHistory(false));
+            var save = Button("保存并清理超出份数的旧版本", "WebDavV2SaveLimit", () => LocalHistory(true));
+            var merge = Button("预览合并恢复", "WebDavV2LocalMerge", () => PreviewLocal(false));
+            var replace = Button("预览替换恢复", "WebDavV2LocalReplace", () => PreviewLocal(true));
+            localVersions.SelectionChanged += (_, _) =>
+            {
+                if (plannedVersion != null) Invalidate();
+                var version = (localVersions.SelectedItem as ComboBoxItem)?.Tag as DatasetLocalVersion;
+                localScope.Text = version == null ? "" : string.Join("、", version.Scope.Select(DatasetModel.Kind));
+                merge.IsEnabled = replace.IsEnabled = version != null;
+            };
+            merge.IsEnabled = replace.IsEnabled = false;
+            localLimit.PlaceholderText = "默认 20";
+            save.IsEnabled = false;
+            localLimit.TextChanged += (_, _) => save.IsEnabled = int.TryParse(localLimit.Text, out int n) && n is >= 1 and <= 100;
+            foreach (var field in new UIElement[] {
+                Text("同步有变更时先在本机备份。恢复取当前勾选范围与备份范围的交集，确认后暂停自动同步，云端不变。", "WebDavV2LocalHelp"),
+                reload, localVersions, localScope, Row(merge, replace), localLimit, save })
+                localPane.Children.Add(field);
+            localSection.Content = localPane;
+            panel.Children.Add(localSection);
+        }
 
         AddOptions(sources, [("backup", "V2 备份 ID"), ("legacy_download", "旧版桌面下载 ID"), ("legacy_cli", "旧版 CLI 已保存 URL")]);
         sources.SelectedIndex = legacyDownload == null ? 0 : 1;
@@ -278,6 +309,7 @@ internal sealed class WebDavDatasetDialog
     private void Invalidate()
     {
         plan = null;
+        plannedVersion = null;
         if (painting || !loaded) return;
         decisions.Clear();
         choices.Children.Clear();
@@ -301,6 +333,7 @@ internal sealed class WebDavDatasetDialog
         pendingText.Visibility = pending == null ? Visibility.Collapsed : Visibility.Visible;
         planButton.IsEnabled = canWrite;
         applyButton.IsEnabled = canWrite && plan != null;
+        localSection.IsEnabled = canWrite;
         historyButton.IsEnabled = ready;
         downloadButton.IsEnabled = ready;
         lookupButton.IsEnabled = ready && Guid.TryParse(operationId.Text, out _) && readFailure == null;
@@ -333,6 +366,11 @@ internal sealed class WebDavDatasetDialog
 
     private void Fill(DatasetConfig? next)
     {
+        if (config?.ExpectedTarget != next?.ExpectedTarget)
+        {
+            localVersions.Items.Clear();
+            localLimit.Text = "";
+        }
         config = next;
         var target = next?.ExpectedTarget;
         shown = new(target?.Enabled ?? false, target?.Url ?? "", target?.Username ?? "",
@@ -453,6 +491,34 @@ internal sealed class WebDavDatasetDialog
         else await ReadStatus();
     }
 
+    private async Task LocalHistory(bool save)
+    {
+        if (!route.Local || pending != null || readFailure != null) return;
+        var target = await FreshTarget();
+        int? limit = null;
+        if (save)
+        {
+            if (!int.TryParse(localLimit.Text, out int value) || value is < 1 or > 100)
+                throw new InvalidOperationException("请填写 1 到 100 之间的保留份数。");
+            limit = value;
+        }
+        var list = await client.LocalDatasetHistory(route, target, Token, limit);
+        if (await FreshTarget() != target) throw new DaemonInstanceChangedException();
+        localLimit.Text = list.Limit.ToString();
+        localVersions.Items.Clear();
+        foreach (var item in list.Backups)
+            localVersions.Items.Add(new ComboBoxItem { Content = item.Display, Tag = item });
+        if (list.Backups.Length > 0) localVersions.SelectedIndex = 0;
+        status.Text = $"本机共 {list.Backups.Length} 份备份，最多保留 {list.Limit} 份。";
+    }
+
+    private async Task PreviewLocal(bool replace)
+    {
+        if (!route.Local || pending != null || readFailure != null ||
+            localVersions.SelectedItem is not ComboBoxItem { Tag: DatasetLocalVersion version }) return;
+        await Preview(version, replace);
+    }
+
     private async Task LoadHistory()
     {
         var target = await FreshTarget();
@@ -492,24 +558,36 @@ internal sealed class WebDavDatasetDialog
         status.Text = "下载完成。请选择恢复方式并生成预览。";
     }
 
-    private async Task Preview()
+    private Task Preview() => Preview(null, false);
+
+    private async Task Preview(DatasetLocalVersion? localPoint, bool replace)
     {
         Invalidate();
         var target = await FreshTarget();
-        string operation = Value(actions);
-        string[] scope = Scope;
-        Guid? id = operation is "restore_merge" or "restore_replace_scope" ? ParseId(downloadId.Text, "下载") : null;
+        string action = Value(actions);
+        string operation = localPoint == null ? action : replace ? "restore_replace_scope" : "restore_merge";
+        string[] selected = Scope;
+        string[] scope = localPoint?.RestoreScope(selected) ?? selected;
+        Guid? id = localPoint?.DownloadId;
+        if (localPoint == null && operation is ("restore_merge" or "restore_replace_scope"))
+        {
+            id = ParseId(downloadId.Text, "下载");
+            if (id.Value.ToString("N")[12] == '8')
+                throw new InvalidOperationException("请从本机自动备份列表选择版本并预览恢复。");
+        }
         var knownDownload = id == download?.DownloadId ? download : null;
         Guid? dataset = id.HasValue ? knownDownload?.DatasetId : operation == "join" ? null : health?.DatasetId;
         var request = new DatasetPlanRequest(operation, target, scope, dataset, id);
         var result = await client.PlanDataset(route, request, Token);
-        if (!Current || Dirty || operation != Value(actions) || !scope.SequenceEqual(Scope) ||
-            id.HasValue && (!Guid.TryParse(downloadId.Text, out Guid input) || input != id))
+        if (!Current || Dirty || action != Value(actions) || !selected.SequenceEqual(Scope) ||
+            localPoint != null && !ReferenceEquals((localVersions.SelectedItem as ComboBoxItem)?.Tag, localPoint) ||
+            localPoint == null && id.HasValue && (!Guid.TryParse(downloadId.Text, out Guid input) || input != id))
             return;
         plan = result;
-        planText.Text = $"范围：{string.Join("、", scope.Select(DatasetModel.Kind))}\n{result.Changes.Display}\n" +
+        plannedVersion = localPoint;
+        planText.Text = (localPoint == null ? "" : $"本机版本 · {localPoint.Display}\n") + $"范围：{string.Join("、", scope.Select(DatasetModel.Kind))}\n{result.Changes.Display}\n" +
             $"有效至 {result.ExpiresAt.ToLocalTime():T}" +
-            (id.HasValue ? $"\n下载 ID：{id}" : "") +
+            (id.HasValue && localPoint == null ? $"\n下载 ID：{id}" : "") +
             (operation == "restore_replace_scope" ? "\n覆盖会替换所选范围，本机缺失于备份的条目可能被删除。" : "") +
             (result.Changes.NeedsCredentials > 0 ? "\n请在所选服务的连接或密钥管理补录凭据，再生成新计划。" : "");
         foreach (var conflict in result.Conflicts)
@@ -521,7 +599,9 @@ internal sealed class WebDavDatasetDialog
             selection.Items.Add(new ComboBoxItem { Content = "暂缓" });
             if (scope.Contains(conflict.Object.Kind) && conflict.Dependencies.All(item => scope.Contains(item.Kind)))
                 foreach (var choice in conflict.Decisions.Where(item => item.Type is "keep_local" or "use_remote" or "keep_both" or "associate"))
-                    selection.Items.Add(new ComboBoxItem { Content = DatasetModel.Choice(choice), Tag = choice });
+                    selection.Items.Add(new ComboBoxItem {
+                        Content = id.HasValue && choice.Type == "use_remote" ? "使用备份版本" : DatasetModel.Choice(choice), Tag = choice
+                    });
             selection.SelectedIndex = 0;
             decisions.Add((conflict.ConflictId, selection));
             choices.Children.Add(Form(title, selection));
@@ -537,6 +617,7 @@ internal sealed class WebDavDatasetDialog
         var target = await FreshTarget();
         if (selected != plan || target != selected.ExpectedTarget) throw new DaemonInstanceChangedException();
         var apply = selected.Confirm(Guid.NewGuid(), chosen, DateTimeOffset.UtcNow);
+        bool localRestore = plannedVersion != null;
         Invalidate();
         operationId.Text = apply.OperationId.ToString("D");
         DatasetReceipt receipt;
@@ -544,17 +625,25 @@ internal sealed class WebDavDatasetDialog
         {
             if (lease?.Read() is { Dataset: null } old && (old.Scheduled || old.Pause == AutoBackupPause.OutcomeUnknown))
                 throw new InvalidOperationException("请关闭旧版自动备份并回查待确认结果，再应用 V2 计划。");
+            if ((localRestore || selected.Operation == "restore_replace_scope") && lease?.Read().Dataset.HasValue == true)
+                lease.Save(AutoBackupPreference.Off);
             receipt = await journal.Apply(client, route, target, apply, Token);
         }
         if (!Current) return;
         if (selected.Operation is "join" or "sync" && receipt.Status is "completed" or "partial") confirmedSync = selected;
-        await ShowReceipt(receipt);
+        await ShowReceipt(receipt, localRestore);
     }
 
-    private async Task ShowReceipt(DatasetReceipt receipt)
+    private async Task ShowReceipt(DatasetReceipt receipt, bool localRestore = false)
     {
+        localVersions.Items.Clear();
         status.Text = receipt.Display;
-        await ReadStatus(showStatus: false);
+        if (localRestore)
+        {
+            health = null;
+            confirmedSync = null;
+        }
+        else await ReadStatus(showStatus: false);
         if (receipt.Applied && Current) await refreshLocal();
     }
 

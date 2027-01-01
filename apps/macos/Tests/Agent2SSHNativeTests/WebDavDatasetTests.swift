@@ -76,6 +76,13 @@ private final class DatasetFixture: WebDavDatasetService {
         return reply(request)
     }
 
+    let localID = UUID()
+    func datasetLocalHistory(_ update: WebDavLocalRetention?) async throws -> WebDavLocalHistory {
+        .init(limit: update?.limit ?? 20, backups: [
+            .init(downloadId: localID, createdAt: "", scope: [.connection, .credential], objects: 2, connections: 1)
+        ])
+    }
+
     func datasetBackups() async throws -> WebDavDatasetBackupList { .init(backups: []) }
 
     func datasetDownload(_ request: WebDavDatasetDownloadRequest) async throws -> WebDavDatasetDownload {
@@ -101,6 +108,30 @@ struct WebDavDatasetTests {
     private func bind(_ fixture: DatasetFixture, _ store: WebDavDatasetStore, identity: String = "test-profile") async {
         store.bind(fixture, revision: UUID(), identity: identity, isLocal: true, available: { true })
         await store.loadIfNeeded()
+    }
+
+    @Test func localHistoryRequiresPreviewAndHonorsCredentialSelection() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            await store.loadLocalHistory()
+            #expect(store.localHistory?.limit == 20)
+            await store.loadLocalHistory(limit: 5)
+            #expect(store.localHistory?.limit == 5)
+            let entry = try #require(store.localHistory?.backups.first)
+            store.setIncludeCredentials(false)
+            await store.previewLocal(entry, replace: true)
+            #expect(service.requested.last?.downloadId == service.localID)
+            #expect(store.preview?.plan.scope == [.connection])
+            #expect(service.sent.isEmpty)
+            store.cancelConfirmations()
+            await store.previewLocal(entry, replace: false)
+            #expect(store.preview?.plan.operation == .restoreMerge)
+            await store.applyPreview(try #require(store.preview?.id))
+            #expect(service.sent.count == 1)
+            #expect(store.localHistory == nil)
+        }
     }
 
     @Test func initialJoinUsesReviewedScopeAndDoesNotApplyCancelledPreview() async throws {

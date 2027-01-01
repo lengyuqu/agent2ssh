@@ -13,6 +13,7 @@ use agent2ssh::{
         },
         downloads::{self, DownloadRequest, DownloadResult},
         history::{BackupList, UndoReceipt, UndoRequest},
+        transaction::local_history,
         DatasetService,
     },
 };
@@ -42,6 +43,7 @@ fn failure(error: ContractError) -> Failure {
         | UnsupportedFeature
         | MigrationRequired
         | ConditionalWriteUnsupported
+        | LocalBackupFailed
         | NeedsCredentials => StatusCode::PRECONDITION_FAILED,
         TargetChanged | RemoteMissing | RemoteChanged | PlanExpired | PlanStale
         | OperationIdReused => StatusCode::CONFLICT,
@@ -81,6 +83,32 @@ fn authorize_local(
 fn service(auth: &AuthContext, headers: &HeaderMap) -> Result<impl DatasetService, Failure> {
     let instance = authorize(auth, headers)?;
     desktop_webdav::dataset_service(SERVICE_ID.to_owned(), instance, hex::encode(auth.principal))
+        .map_err(failure)
+}
+
+pub(super) async fn local_backups(
+    Extension(auth): Extension<AuthContext>,
+    Extension(local): Extension<LocalManagement>,
+    headers: HeaderMap,
+) -> Reply<local_history::History> {
+    let instance = authorize_local(&auth, &headers, local)?;
+    local_history::list(SERVICE_ID, instance, None)
+        .await
+        .map(Json)
+        .map_err(failure)
+}
+
+pub(super) async fn retention(
+    Extension(auth): Extension<AuthContext>,
+    Extension(local): Extension<LocalManagement>,
+    headers: HeaderMap,
+    body: Result<Json<local_history::Retention>, JsonRejection>,
+) -> Reply<local_history::History> {
+    let instance = authorize_local(&auth, &headers, local)?;
+    let request = redacted_json(body, INVALID_REQUEST)?.0;
+    local_history::list(SERVICE_ID, instance, Some(request))
+        .await
+        .map(Json)
         .map_err(failure)
 }
 

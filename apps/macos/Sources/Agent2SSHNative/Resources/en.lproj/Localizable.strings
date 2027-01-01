@@ -6089,3 +6089,16 @@
 "确认替换" = "Confirm replacement";
 "计划包含删除。自动同步已暂停，请预览并确认后继续。" = "Automatic sync paused because the plan includes deletions. Preview and confirm to continue.";
 "结果待确认时只能更新原目标的同步口令。验证通过后会回查原操作。" = "While the result is pending, only the sync passphrase for the original target can change. The app will look up the original operation after verification.";
+"请在服务所在设备上查看本机备份。" = "View local backups on the device running the service.";
+"本机自动备份" = "Automatic local backups";
+"同步有变更时先在本机备份。恢复前可预览差异，确认后暂停自动同步，云端不变。" = "Changes are backed up locally before sync. Review changes before restoring. Restoring pauses automatic sync and leaves the cloud unchanged.";
+"读取本机历史" = "Load local history";
+"保留 %@ 份" = "Keep %@ backups";
+"保存保留数量" = "Save limit";
+"保存后将删除最早的 %@ 份本机备份。" = "Saving will remove the oldest %@ local backups.";
+"暂无本机备份。" = "No local backups yet.";
+"%@ 个连接 · %@ 个对象" = "%@ connections · %@ objects";
+"本机备份失败，同步已停止。请检查磁盘空间和目录权限后重试。" = "Sync stopped because the local backup failed. Check free space and folder permissions, then try again.";
+"本机版本" = "Local version";
+"本机版本 · %@" = "Local version · %@";
+"使用备份版本" = "Use backup version";

@@ -389,6 +389,24 @@ struct WebDavDatasetStatus: Decodable, Sendable {
     }
 }
 
+struct WebDavLocalHistory: Decodable, Sendable {
+    struct Entry: Decodable, Identifiable, Sendable {
+        let downloadId: UUID
+        let createdAt: String
+        let scope: [WebDavDatasetKind]
+        let objects: Int
+        let connections: Int
+        var id: UUID { downloadId }
+    }
+    let limit: Int
+    let backups: [Entry]
+}
+
+struct WebDavLocalRetention: Encodable, Sendable {
+    let expectedTarget: WebDavDatasetTarget
+    let limit: Int
+}
+
 struct WebDavDatasetBackup: Decodable, Identifiable, Sendable {
     let backupId: UUID
     let createdAt: String
@@ -432,6 +450,7 @@ protocol WebDavDatasetService: AnyObject {
     func datasetPlan(_ request: WebDavDatasetPlanRequest) async throws -> WebDavDatasetPlan
     func datasetApply(_ request: WebDavDatasetApply) async throws -> WebDavDatasetReceipt
     func datasetOperation(_ id: UUID) async throws -> WebDavDatasetReceipt
+    func datasetLocalHistory(_ update: WebDavLocalRetention?) async throws -> WebDavLocalHistory
     func datasetBackups() async throws -> WebDavDatasetBackupList
     func datasetDownload(_ request: WebDavDatasetDownloadRequest) async throws -> WebDavDatasetDownload
     func datasetUndo(_ request: WebDavDatasetUndoRequest) async throws -> WebDavDatasetUndo
@@ -480,6 +499,15 @@ final class DaemonWebDavDatasetAPI: WebDavDatasetService {
     func datasetOperation(_ id: UUID) async throws -> WebDavDatasetReceipt {
         try await daemon.webDavDatasetRead(WebDavDatasetReceipt.self, "operations/" + id.uuidString,
                                            revision: revision, timeout: timeout(180))
+    }
+
+    func datasetLocalHistory(_ update: WebDavLocalRetention?) async throws -> WebDavLocalHistory {
+        guard daemon.remoteWorkflow == nil else { throw DaemonError(message: L("请在服务所在设备上查看本机备份。")) }
+        if let update {
+            return try await daemon.webDavDatasetSend(WebDavLocalHistory.self, "local-backups", method: "PUT",
+                                                      body: update, revision: revision, timeout: 30)
+        }
+        return try await daemon.webDavDatasetRead(WebDavLocalHistory.self, "local-backups", revision: revision, timeout: 30)
     }
 
     func datasetBackups() async throws -> WebDavDatasetBackupList {

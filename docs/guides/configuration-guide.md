@@ -1294,6 +1294,20 @@ chmod 600 ~/.agent2ssh/keys/my_key
 
 ## WebDAV 同步
 
+### V2 本机自动备份
+
+macOS 和 Windows 原生端在 **设置 → WebDAV → V2 → 本机自动备份** 中提供「读取本机历史」。每个同步目标默认保留最近 20 份，可设为 1～100 份。调小并保存会立即清理超出数量的最早版本。
+
+首次接入、手动或自动同步、单向同步、替换云端和恢复操作在实际发布或应用变更前保存本机版本。预览、无变化轮询、单独创建云端备份和没有可备份对象的范围不生成版本。与最近一份内容相同且能验证时复用该版本。备份失败会停止本次同步。
+
+1. 在原机选择原同步目标，保持配置启用并解锁本机凭据库。无需连接 WebDAV 服务器。
+2. 读取本机历史，核对时间、连接数、对象数和范围。选择合并恢复，或选择替换恢复并复核拟删除项。恢复只处理当前选择和历史范围共有的类别。
+3. 逐项确认冲突后应用。客户端暂停自动同步，恢复不会写云端或推进共同基线。需要其他设备接收恢复后的内容时，重新预览并手动同步。
+
+本机历史保存在配置目录的 `webdav-v2/history/`，与最近一次事务撤销、云端版本备份分开管理。历史包和索引使用本机密钥加密，单独复制历史目录无法在新机恢复。备份基于 V2 的逻辑对象和可用凭据，不包含操作系统信任记录或任意外部私钥文件。
+
+### 旧版 V1 同步
+
 Agent2SSH 的桌面上传与 CLI/daemon 同步共用 `webdav_sync::SYNCABLE_FILES` 白名单：`hosts.json`、`playbooks.toml`、`risk_rules.toml`、`policy.toml`、`policy.json`、`execution_limits.toml`、`anomaly.toml`、`webhook.toml`、`app_preferences.json`。
 
 不包含 `keys/` 私钥目录、`secrets.enc` 凭据库、`known_hosts.json` 信任库、`snippets.json`、`approval_policies.toml`、`daemon.token`、`daemon_tokens.toml`、`remotes.toml`、审计/日志、录制、活动转发等本机状态。白名单里的 `hosts.json` 或 `webhook.toml` 仍可能含有旧格式凭据或 webhook secret，因此上传要求加密。

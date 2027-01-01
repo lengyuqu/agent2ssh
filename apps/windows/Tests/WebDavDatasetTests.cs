@@ -21,6 +21,11 @@ internal static class WebDavDatasetTests
         var plan = new DatasetPlan(Guid.NewGuid(), "join", target, dataset, ["connection", "credential"], now.AddMinutes(1),
             new(0, 1, 0, 0, 1, 1, 0, 0), [conflict]);
         plan.Check(request);
+        var localPoint = new DatasetLocalVersion(Guid.NewGuid(), now, ["connection", "memory"], 2, 1);
+        string[] selected = ["connection", "credential"];
+        Check(localPoint.RestoreScope(selected).SequenceEqual(["connection"]) &&
+            selected.SequenceEqual(["connection", "credential"]), "restore preview preserves sync selections");
+        Refuse(() => localPoint.RestoreScope(["group"]), "local restore refuses disjoint scope");
         var operation = Guid.NewGuid();
         var localRoute = new DatasetRoute(target.ServiceInstanceId, target.ServiceInstanceId, "", "fixture", "fixture");
         var saved = new DatasetConfig(target, true, true);
@@ -118,6 +123,13 @@ internal static class WebDavDatasetTests
                 join.Confirm(Guid.NewGuid(), [], DateTimeOffset.UtcNow), aJournal, python, fixture, a, ct);
             Check(published.Status == "completed" && published.Remote.Status == "verified_head", "first join published verified head: " + published.Display);
             Check((await aJournal.Lookup(first, firstRoute, targetA, published.OperationId, ct)).Remote == published.Remote, "readback matches submitted operation");
+            var localHistory = await first.LocalDatasetHistory(firstRoute, targetA, ct);
+            Check(localHistory.Limit == 20 && localHistory.Backups.Single().Connections == 1, "local automatic history");
+            var localVersion = localHistory.Backups.Single();
+            var localPlan = await first.PlanDataset(firstRoute, new("restore_merge", targetA,
+                localVersion.Scope, DownloadId: localVersion.DownloadId), ct);
+            Check(localPlan.Changes.Published == 0, "local history previews do not publish");
+            Check((await first.LocalDatasetHistory(firstRoute, targetA, ct, 7)).Limit == 7, "saved local retention");
             var inbound = await other.PlanDataset(secondRoute, new("join", targetB, scope), ct);
             var received = await bJournal.Apply(other, secondRoute, targetB, inbound.Confirm(Guid.NewGuid(), [], DateTimeOffset.UtcNow), ct);
             Check(received.Status == "completed" && received.Applied && inbound.DatasetId == join.DatasetId, "independent second vault received the dataset: " + received.Display);
@@ -184,6 +196,17 @@ internal static class WebDavDatasetTests
             Check((await first.UndoDataset(peer, new(targetB, undoId), () => { }, ct)).Undone, "same undo ID replays at peer");
             Check(remoteJournal.LastApplied(peer, targetB) == null, "undo clears our latest application bookmark");
             Console.WriteLine("PASS real WinUI C# client backup listing, specified restore, registered scope/refusal and idempotent undo");
+
+            var rollback = await first.PlanDataset(firstRoute,
+                new("restore_merge", targetA, localVersion.Scope, DownloadId: localVersion.DownloadId), ct);
+            var restoreChoices = rollback.Conflicts.Where(row => row.Decisions.Any(choice => choice.Type == "use_remote"))
+                .Select(row => new DatasetDecision(row.ConflictId, row.Decisions.First(choice => choice.Type == "use_remote"))).ToArray();
+            var localReceipt = await aJournal.Apply(first, firstRoute, targetA,
+                rollback.Confirm(Guid.NewGuid(), restoreChoices, DateTimeOffset.UtcNow), ct);
+            Check(localReceipt.Applied && localReceipt.Remote.Status == "not_required", "applied pre-sync history locally");
+            Check((await aJournal.Undo(first, firstRoute, targetA, localReceipt.OperationId, ct, retry: false)).Undone,
+                "local history restore can itself be undone");
+            Console.WriteLine("PASS Windows client local history, retention, restore and undo");
 
             var stalePlan = await first.PlanDataset(firstRoute, new("sync", targetA, scope, join.DatasetId), ct);
             await first.SaveHost(null, new("wdv17-stale-preview", "192.0.2.94", User: "fixture"), null, null, ct);

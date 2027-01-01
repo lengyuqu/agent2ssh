@@ -5,6 +5,7 @@ import Observation
 final class WebDavDatasetStore {
     struct Preview: Identifiable {
         let plan: WebDavDatasetPlan
+        var localVersion: WebDavLocalHistory.Entry?
         var choices: [UUID: WebDavDatasetChoice] = [:]
         var id: UUID { plan.id }
     }
@@ -63,6 +64,7 @@ final class WebDavDatasetStore {
     private(set) var notice: String?
     private(set) var preview: Preview?
     private(set) var undoConfirmation: UndoConfirmation?
+    private(set) var localHistory: WebDavLocalHistory?
     private(set) var backups: [WebDavDatasetBackup]?
     private(set) var download: WebDavDatasetDownload?
     private(set) var receipt: WebDavDatasetReceipt?
@@ -180,6 +182,7 @@ final class WebDavDatasetStore {
         preview = nil
         undoConfirmation = nil
         backups = nil
+        localHistory = nil
         download = nil
         receipt = nil
         pending = nil
@@ -231,6 +234,7 @@ final class WebDavDatasetStore {
         if let config, config.expectedTarget != saved.expectedTarget {
             status = nil
             backups = nil
+            localHistory = nil
             download = nil
             receipt = nil
             cancelConfirmations()
@@ -397,7 +401,7 @@ final class WebDavDatasetStore {
         defer { finish(current) }
         do {
             try await verify(preview.plan.expectedTarget, service: service, current: current)
-            if preview.plan.operation == .restoreReplaceScope { disableAutomatic() }
+            if preview.localVersion != nil || preview.plan.operation == .restoreReplaceScope { disableAutomatic() }
             try await apply(preview.plan, choices: preview.choices, using: service, current: current)
         } catch { report(error, current: current) }
     }
@@ -433,6 +437,7 @@ final class WebDavDatasetStore {
         if let operation {
             guard reply.operationId == operation.id, reply.planId == operation.planId else { throw Issue.badReceipt }
         }
+        localHistory = nil
         receipt = reply
         status = nil
         if reply.status.needsLookup {
@@ -480,6 +485,33 @@ final class WebDavDatasetStore {
                 autoPaused = false
                 error = L("服务未找到这次操作。请重新预览后再提交。")
             } else { report(failure, current: current) }
+        } catch { report(error, current: current) }
+    }
+
+    func loadLocalHistory(limit: Int? = nil) async {
+        guard isLocal, canAct, let target = config?.expectedTarget,
+              let (service, current) = begin() else { return }
+        defer { finish(current) }
+        do {
+            try await verify(target, service: service, current: current)
+            let result = try await service.datasetLocalHistory(limit.map { .init(expectedTarget: target, limit: $0) })
+            try await verify(target, service: service, current: current)
+            localHistory = result
+        } catch { report(error, current: current) }
+    }
+
+    func previewLocal(_ entry: WebDavLocalHistory.Entry, replace: Bool) async {
+        guard isLocal, canAct, !legacyAutoActive, let target = config?.expectedTarget,
+              let saved = localHistory?.backups.first(where: { $0.id == entry.id }),
+              let (service, current) = begin() else { return }
+        defer { finish(current) }
+        let scope = selectedScope.filter(saved.scope.contains)
+        guard !scope.isEmpty else { return }
+        do {
+            let plan = try await makePlan(replace ? .restoreReplaceScope : .restoreMerge,
+                                          target: target, scope: scope, downloadId: saved.id,
+                                          using: service, current: current)
+            preview = .init(plan: plan, localVersion: saved)
         } catch { report(error, current: current) }
     }
 
@@ -627,7 +659,7 @@ final class WebDavDatasetStore {
               let status = daemon.status, (400..<500).contains(status) else { return false }
         // An instance transition can be detected by the broker after forwarding.
         // Keep the operation ID unless the V2 daemon explicitly rejected it.
-        return ["invalid_request", "access_denied", "operation_not_found", "unsupported",
+        return ["local_backup_failed", "invalid_request", "access_denied", "operation_not_found", "unsupported",
                 "target_changed", "remote_missing", "remote_changed", "plan_expired", "plan_stale",
                 "operation_id_reused", "locked", "needs_credentials", "package_too_large",
                 "authentication_failed", "invalid_package", "conditional_write_unsupported"].contains(daemon.code ?? "")
@@ -666,6 +698,7 @@ final class WebDavDatasetStore {
             switch code {
             case "locked": L("凭据库已锁定。请解锁后重试。")
             case "needs_credentials": L("缺少可用凭据。请核对口令和待补录项。")
+            case "local_backup_failed": L("本机备份失败，同步已停止。请检查磁盘空间和目录权限后重试。")
             case "plan_expired", "plan_stale", "remote_changed":
                 L("预览已过期或数据已变化。请重新预览并选择。")
             case "target_changed", "remote_missing":

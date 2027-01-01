@@ -739,6 +739,83 @@ fn remap_local(
     remote: &Snapshot,
     map: &BTreeMap<ObjectRef, ObjectRef>,
 ) -> Result<(Snapshot, BTreeMap<ObjectRef, ObjectRef>), ContractError> {
+    let (next, originals) = remap_snapshot(dataset, local, remote, map)?;
+    for &object in map.values() {
+        let left = &next.objects[&object];
+        let right = &remote.objects[&object];
+        if owned_slot(left) != owned_slot(right)
+            || matches!(
+                object.kind,
+                ObjectKind::Connection | ObjectKind::Proxy | ObjectKind::ManagedKey
+            ) && !same_identity(&next.objects, &remote.objects, object)?
+            || object.kind == ObjectKind::Memory
+                && revision_link(left, LinkKind::Connection)
+                    != revision_link(right, LinkKind::Connection)
+        {
+            return Err(ContractError::InvalidRequest);
+        }
+    }
+    Ok((next, originals))
+}
+
+// Normal sync must never revive a retired identity. An explicit local
+// restore instead copies that object and all references onto a fresh ID.
+// Derive the ID from its deletion, keeping preview, apply, crash replay
+// and subsequent restores of the same source deterministic.
+pub(super) fn restore_retired(
+    archive: &mut EncryptedPayload,
+    local: &LocalView,
+) -> Result<(), ContractError> {
+    let tombstones: BTreeMap<_, _> = local
+        .objects
+        .iter()
+        .filter(|row| matches!(row.state, RevisionState::Tombstone { .. }))
+        .map(|row| (row.object, row.revision))
+        .collect();
+    if tombstones.is_empty() {
+        return Ok(());
+    }
+    let dataset = &mut archive.dataset;
+    let mut map = BTreeMap::new();
+    for row in &dataset.objects {
+        let mut object = row.object;
+        while let Some(deletion) = tombstones.get(&object) {
+            object.id = ObjectId::try_from(stable_id(&(
+                "restore-retired",
+                dataset.dataset_id,
+                object,
+                deletion,
+            )))?;
+        }
+        if object != row.object {
+            map.insert(row.object, object);
+        }
+    }
+    if map.is_empty() {
+        return Ok(());
+    }
+    let source = Snapshot::new(&dataset.objects, &dataset.memory_order)?;
+    let empty = Snapshot::new(&[], &[])?;
+    let (next, _) = remap_snapshot(dataset.dataset_id, &source, &empty, &map)?;
+    if next.objects.len() != source.objects.len() || next.orders.len() != source.orders.len() {
+        return Err(ContractError::InvalidPackage);
+    }
+    dataset.objects = next.objects.into_values().collect();
+    dataset.memory_order = next.orders.into_values().collect();
+    for material in &mut archive.materials {
+        if let Some(&new) = map.get(&material.object) {
+            material.object = new;
+        }
+    }
+    archive.validate()
+}
+
+fn remap_snapshot(
+    dataset: DatasetId,
+    local: &Snapshot,
+    remote: &Snapshot,
+    map: &BTreeMap<ObjectRef, ObjectRef>,
+) -> Result<(Snapshot, BTreeMap<ObjectRef, ObjectRef>), ContractError> {
     let canonical = |object| map.get(&object).copied().unwrap_or(object);
     let mut next = Snapshot {
         objects: BTreeMap::new(),
@@ -819,21 +896,6 @@ fn remap_local(
         next.orders.insert(row.connection_id, row);
     }
 
-    for &object in map.values() {
-        let left = &next.objects[&object];
-        let right = &remote.objects[&object];
-        if owned_slot(left) != owned_slot(right)
-            || matches!(
-                object.kind,
-                ObjectKind::Connection | ObjectKind::Proxy | ObjectKind::ManagedKey
-            ) && !same_identity(&next.objects, &remote.objects, object)?
-            || object.kind == ObjectKind::Memory
-                && revision_link(left, LinkKind::Connection)
-                    != revision_link(right, LinkKind::Connection)
-        {
-            return Err(ContractError::InvalidRequest);
-        }
-    }
     Ok((next, originals))
 }
 

@@ -486,7 +486,16 @@ impl LocalDataset for LocalStore {
                 .ok_or(Error::LocalRecoveryRequired)?;
             replica.applied.insert(commit.operation_id);
             state::stage(writes, &target_key(commit.target)?, &replica)
-        })
+        })?;
+        if matches!(
+            commit.operation,
+            Operation::RestoreMerge | Operation::RestoreReplaceScope
+        ) {
+            // A completed transaction must not be reported as failed if
+            // housekeeping has to wait until the next archive write.
+            let _ = transaction::local_history::trim(commit.target);
+        }
+        Ok(())
     }
     fn committed(&self, target: &ExpectedTarget, id: OperationId) -> Result<bool> {
         transaction::with_local_snapshot(|root| {
@@ -494,6 +503,24 @@ impl LocalDataset for LocalStore {
                 .load(root, target)?
                 .is_some_and(|r| r.applied.contains(&id)))
         })
+    }
+    fn protect(
+        &self,
+        target: &ExpectedTarget,
+        capture: &LocalCapture,
+        operation: Operation,
+        scope: &Scope,
+        dataset: Dataset,
+    ) -> Result<()> {
+        transaction::local_history::protect(target, capture, operation, scope, dataset)
+    }
+    fn local_history(
+        &self,
+        target: &ExpectedTarget,
+        id: DownloadId,
+        scope: &Scope,
+    ) -> Result<Option<EncryptedPayload>> {
+        transaction::local_history::lookup(target, id, scope)
     }
     fn history(&self, target: &ExpectedTarget, id: DownloadId) -> Result<EncryptedPayload> {
         super::downloads::open(&self.root, &self.subject, target, id)

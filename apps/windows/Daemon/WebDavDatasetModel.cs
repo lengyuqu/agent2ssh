@@ -117,6 +117,17 @@ internal sealed record DatasetDownloadRequest(DatasetTarget ExpectedTarget, Guid
     string? LegacyDownloadId = null, string? LegacyCliUrl = null);
 internal sealed record DatasetDownload(Guid DownloadId, Guid DatasetId, int Objects, int NeedsCredentials);
 internal sealed record DatasetBackup(Guid BackupId, DateTimeOffset CreatedAt, Guid? CommitId);
+internal sealed record DatasetLocalVersion(Guid DownloadId, DateTimeOffset CreatedAt, string[] Scope, int Objects, int Connections)
+{
+    internal string Display => $"{CreatedAt.ToLocalTime():G} · {Connections} 个连接 · {Objects} 个对象";
+    internal string[] RestoreScope(string[] selected)
+    {
+        var scope = selected.Intersect(Scope, StringComparer.Ordinal).ToArray();
+        if (scope.Length == 0) throw new InvalidOperationException("请勾选备份中包含的同步范围。");
+        return scope;
+    }
+}
+internal sealed record DatasetLocalHistory(int Limit, DatasetLocalVersion[] Backups);
 internal sealed record DatasetBackups([property: JsonRequired] DatasetBackup[] Backups, int Unavailable = 0);
 internal sealed record DatasetUndoRequest(DatasetTarget ExpectedTarget, Guid OperationId);
 internal sealed record DatasetUndo(Guid OperationId, bool Undone);
@@ -167,6 +178,7 @@ internal static class DatasetModel
         "invalid_package" or "migration_required" => "备份格式不匹配。请核对来源或使用旧版备份导入。",
         "conditional_write_unsupported" => "WebDAV 端点缺少条件写支持，无法安全更新同步头。",
         "unreachable" => "无法连接所选 WebDAV 端点。",
+        "local_backup_failed" => "本机备份失败，同步已停止。请检查磁盘空间和目录权限后重试。",
         "local_recovery_required" or "recovery_required" => "本机提交需要恢复。请检查所选服务和文件占用，再回查原操作。",
         "operation_not_found" => "在当前服务和目标未找到该操作或下载。请核对 ID 和原目标。",
         "operation_id_reused" => "操作 ID 已用于其他请求。",

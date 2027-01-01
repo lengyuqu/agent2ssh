@@ -89,6 +89,21 @@ internal sealed partial class DaemonClient
         return value;
     }
 
+    internal async Task<DatasetLocalHistory> LocalDatasetHistory(DatasetRoute route, DatasetTarget target,
+        CancellationToken ct, int? limit = null)
+    {
+        if (!route.Local) throw new MonitorReadException(MonitorIssue.Refused);
+        target.Check(route.ServiceInstance);
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        var result = await DatasetRequest<DatasetLocalHistory>(route, limit.HasValue ? HttpMethod.Put : HttpMethod.Get,
+            "local-backups", limit.HasValue ? new { ExpectedTarget = target, Limit = limit } : null,
+            ct, mutating: limit.HasValue).ConfigureAwait(false);
+        if (result.Limit is < 1 or > 100 || result.Backups == null ||
+            result.Backups.Any(row => row.DownloadId == Guid.Empty || !DatasetModel.ValidScope(row.Scope)))
+            throw new InvalidDataException("WebDAV V2 本机备份列表无效。");
+        return result;
+    }
+
     internal async Task<DatasetBackups> ListDatasetBackups(DatasetRoute route, CancellationToken ct)
     {
         var result = await DatasetRequest<DatasetBackups>(route, HttpMethod.Get, "backups", null, ct).ConfigureAwait(false);

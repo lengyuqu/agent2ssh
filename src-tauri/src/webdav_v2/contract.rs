@@ -61,6 +61,8 @@ pub enum ContractError {
     OperationIdReused,
     #[error("remote outcome is unknown; query the operation")]
     OutcomeUnknown,
+    #[error("local backup failed before sync")]
+    LocalBackupFailed,
     #[error("local transaction needs recovery")]
     LocalRecoveryRequired,
 }

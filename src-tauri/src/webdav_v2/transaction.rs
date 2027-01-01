@@ -2,6 +2,7 @@
 //! by one control record, with a fully authenticated, private before/after
 //! image. The control publication is the visibility fence for ordinary readers.
 
+pub mod local_history;
 use super::contract::{ContractError as Error, OperationId};
 use crate::{config_pair, store, store_commit, webdav_sync::SYNCABLE_FILES};
 use aes_gcm::{
