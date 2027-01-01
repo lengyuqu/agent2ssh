@@ -161,6 +161,51 @@ impl CatalogState {
         self.effective_connections.retain(|r| r.object != object);
     }
 
+    // A narrow capture has no managed-key projection. It must not turn
+    // previously verified links into apparent connection edits.
+    pub(super) fn keep_effective_connections(&mut self, previous: &Self) {
+        self.effective_connections
+            .clone_from(&previous.effective_connections);
+    }
+
+    // Recover a prior narrow capture only when the missing link is the
+    // entire difference and the key inventory independently confirms it.
+    pub(super) fn reconcile_key_links<'a>(
+        &mut self,
+        common: impl Iterator<Item = &'a Revision>,
+        key_links: &BTreeMap<ObjectRef, ObjectRef>,
+    ) {
+        let known: BTreeMap<_, _> = common
+            .filter(|r| key_links.contains_key(&r.object))
+            .map(|r| (r.object, r))
+            .collect();
+        for row in &mut self.effective_connections {
+            let Some(&baseline) = known.get(&row.object) else {
+                continue;
+            };
+            let RevisionState::Live { references, .. } = &row.state else {
+                continue;
+            };
+            if references
+                .iter()
+                .any(|link| link.relation == LinkKind::ManagedKey)
+            {
+                continue;
+            }
+            let mut with_key = row.state.clone();
+            if let RevisionState::Live { references, .. } = &mut with_key {
+                references.push(ObjectLink {
+                    relation: LinkKind::ManagedKey,
+                    target: key_links[&row.object],
+                });
+                references.sort_unstable();
+            }
+            if baseline.state == with_key {
+                *row = baseline.clone();
+            }
+        }
+    }
+
     pub(super) fn set_orders(&mut self, orders: Vec<MemoryOrder>) {
         self.orders = orders;
     }

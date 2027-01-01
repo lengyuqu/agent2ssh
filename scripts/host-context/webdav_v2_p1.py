@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -27,6 +28,46 @@ class Regressions(Exchange):
             )
             self.assertEqual(self.action(service, "status")["state"], "in_sync")
         self.assertEqual(self.writes(), before)
+
+    def test_snippet_only_commit_preserves_managed_keys_and_memory_cursors(self):
+        a = self.a
+        cli = self.helpers / ("agent2ssh.exe" if os.name == "nt" else "agent2ssh")
+        key = subprocess.check_output([cli, "keys", "generate", "narrow-scope"],
+                                      env=live.child_env(a.directory, a.port), text=True).strip()
+        a.put_host({**PROFILE, "key_path": key}, original=HOST)
+        self.add(a, "unrelated memory")
+        a.call("/snippets", {"name": "temporary", "command": "echo before"})
+        self.apply(a, self.plan(a, "join"))
+        files = ["hosts.json", "host_context/memory-v1.json", "host_context/profiles.json"]
+        saved = {f: (a.directory / f).read_bytes() if (a.directory / f).exists() else None for f in files}
+        a.call("/snippets/temporary", method="DELETE")
+        self.apply(a, self.plan(a, scope=["snippet"]))
+        self.reconnect(a)
+        plan = self.plan(a)
+        self.assertEqual(plan["changes"]["received"], 0)
+        self.assertEqual(plan["changes"]["published"], 0)
+        self.assertFalse(plan["conflicts"])
+        for f, data in saved.items():
+            path = a.directory / f
+            self.assertTrue((path.read_bytes() if path.exists() else None) == data, f)
+
+    def test_local_restore_preserves_snippet_order_and_cloud_head(self):
+        a = self.a
+        for label in ["zulu", "one", "beta", "alpha", "last", "fixture"]:
+            a.call("/snippets", {"name": label, "command": "echo " + label})
+        original = a.call("/snippets")
+        self.apply(a, self.plan(a, "join"))
+        before = self.writes()
+        version = self.action(a, "local-backups")["backups"][0]
+        a.call("/snippets", {"name": "fixture", "command": "echo changed"})
+        preview = self.plan(a, "restore_merge", scope=["snippet"], download_id=version["download_id"])
+        self.assertEqual(len(preview["conflicts"]), 1)
+        decision = {"conflict_id": preview["conflicts"][0]["conflict_id"],
+                    "choice": {"type": "use_remote"}}
+        result = self.apply(a, preview, [decision])
+        self.assertEqual(result["local"], "applied")
+        self.assertEqual(self.writes(), before)
+        self.assertEqual(a.call("/snippets"), original)
 
     def test_local_history_after_local_deletion(self):
         self.restore_deleted_host(publish_deletion=False)

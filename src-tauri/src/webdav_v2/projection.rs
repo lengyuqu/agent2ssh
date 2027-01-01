@@ -679,27 +679,61 @@ fn seal(
     Ok(())
 }
 
+// Projection is keyed by UUID. Keep the user's existing definition order
+// and append newly received items without reordering unrelated entries.
 fn definitions(
     rows: &Rows,
+    old_names: &Names,
+    scope: &Scope,
     writes: &mut WriteSet,
     changed: &BTreeSet<ObjectKind>,
     root: &Path,
 ) -> Result<()> {
     let records = |kind| rows.values().filter(move |r| r.object.kind == kind);
     if changed.contains(&ObjectKind::Snippet) {
-        let snippets = records(ObjectKind::Snippet)
+        let previous: Vec<crate::snippets::Snippet> =
+            parse(read(root, "snippets.json", json!([]))?)?;
+        let positions: BTreeMap<_, _> = previous
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.name.as_str(), i))
+            .collect();
+        let mut snippets = records(ObjectKind::Snippet)
             .map(|r| {
                 crate::snippets::validate_snippet(parse(json!(fields(r).ok_or(Bad)?))?)
                     .map_err(|_| Bad)
             })
             .collect::<Result<Vec<_>>>()?;
+        snippets.sort_by_key(|s| {
+            positions
+                .get(s.name.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         writes.replace("snippets.json", encode(&snippets)?)?;
     }
     if changed.contains(&ObjectKind::Playbook) {
+        let previous = match fs::read(root.join("playbooks.toml")) {
+            Ok(bytes) => super::settings::playbooks(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(Storage),
+        };
+        let positions: BTreeMap<_, _> = previous
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.name.as_str(), i))
+            .collect();
         let mut books = Vec::new();
         for row in records(ObjectKind::Playbook) {
             let mut book: crate::playbook::Playbook = parse(json!(fields(row).ok_or(Bad)?))?;
-            book.risk_override = None;
+            book.risk_override = if scope.0.contains(&ObjectKind::BehaviorSetting) {
+                None
+            } else {
+                old_names
+                    .get(&row.object)
+                    .and_then(|name| positions.get(name.as_str()))
+                    .and_then(|i| previous[*i].risk_override.clone())
+            };
             for setting in records(ObjectKind::BehaviorSetting) {
                 if link(setting, LinkKind::Playbook) == Some(row.object) {
                     if let RevisionState::Live {
@@ -717,6 +751,12 @@ fn definitions(
             }
             books.push(crate::playbook::validate_playbook(book).map_err(|_| Bad)?);
         }
+        books.sort_by_key(|b| {
+            positions
+                .get(b.name.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         let data = toml::to_string_pretty(&crate::playbook::PlaybookFile { playbooks: books })
             .map_err(|_| Bad)?;
         super::settings::playbooks(data.as_bytes())?;
@@ -865,23 +905,33 @@ pub(super) fn stage(
         let (name, inc) = slot(row, namespace, &rows, &names)?;
         replica.catalog.adopt(row, name, inc);
     }
+    // Retained deletion records for snippets and other unrelated objects
+    // must not rewrite the profile store or rotate memory search cursors.
+    let context_retired = capture.view.objects.iter().any(|r| {
+        retired.contains(&r.object)
+            && matches!(r.state, RevisionState::Live { .. })
+            && matches!(
+                r.object.kind,
+                ObjectKind::Profile | ObjectKind::Memory | ObjectKind::Connection
+            )
+    });
     if changed.contains(&ObjectKind::Profile)
         || changed.contains(&ObjectKind::Memory)
         || !ops.upsert_memory_order.is_empty()
         || !ops.remove_memory_order.is_empty()
-        || !retired.is_empty()
+        || context_retired
     {
         contexts(
             root,
             &rows,
             &order,
             writes,
-            !ops.invalidate_memory_cursors.is_empty() || !retired.is_empty(),
+            !ops.invalidate_memory_cursors.is_empty() || context_retired,
             &retired,
             &capture.view,
         )?;
     }
-    definitions(&rows, writes, &changed, root)?;
+    definitions(&rows, &old, commit.scope, writes, &changed, root)?;
     replica.catalog.set_orders(order);
     if commit.scope.0.contains(&ObjectKind::Credential)
         || commit.scope.0.contains(&ObjectKind::ManagedKey)

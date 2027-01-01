@@ -381,6 +381,9 @@ impl LocalStore {
                 }
             }
         }
+        local
+            .next_state
+            .reconcile_key_links(replica.baseline.common_objects(), &key_view.key_links);
         local.attach_materials(MaterialProjection {
             config_space_id: replica.space,
             local_generation: local.view.local_generation,
@@ -389,6 +392,11 @@ impl LocalStore {
             materials: slots,
             key_links: key_view.key_links,
         })?;
+        if !scope.0.contains(&ObjectKind::ManagedKey) {
+            local
+                .next_state
+                .keep_effective_connections(&replica.catalog);
+        }
         local
             .view
             .objects
