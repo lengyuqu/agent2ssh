@@ -298,7 +298,7 @@ output="$(mktemp -d)"
 apps/macos/scripts/verify-release.sh "$output" "$(git rev-parse HEAD)"
 ```
 
-输出包含 arm64 ZIP、构建版本、验签记录、应用主程序与侧车 SHA-256、ZIP SHA-256 和覆盖说明。将 ZIP 解压到隔离测试账号的 `~/Applications/`，使用 Finder 打开 `Agent2SSH Native.app`。升级和回退时先关闭原生窗口，再替换应用包。窗口会提示活动 SSH 终端受影响。CLI 和 Tauri 继续使用同一个 daemon。卸载时移除原生应用包，保留共享配置目录和凭据。签名属于本地 ad hoc 签名，Finder、输入法和真实 Keychain 需要真机验收。
+输出包含 arm64 ZIP、构建版本、验签记录、应用主程序与侧车 SHA-256、ZIP SHA-256 和覆盖说明。将 ZIP 解压到隔离测试账号的 `~/Applications/`，使用 Finder 打开 `Agent2SSH Native.app`。升级和回退时先关闭原生窗口，再替换应用包。窗口会提示活动 SSH 终端受影响。CLI 和原生客户端继续使用同一个 daemon。卸载时移除原生应用包，保留共享配置目录和凭据。签名属于本地 ad hoc 签名，Finder、输入法和真实 Keychain 需要真机验收。
 
 `--ui` 启动独立测试 bundle。选中 `poc` 后打开终端。可执行 `echo A2S_POC_ALLOW` 后批准，再执行 `echo A2S_POC_DENY` 后拒绝。在 `poc` 用 ⌘T 新开一个标签，再双击 `poc-b`。在三处分别执行 `echo $$` 核对独立 shell。返回第一个标签，用 ⌘D 向右分屏，再用侧栏 `poc-b` 的右键菜单向下分屏。对比各格 `echo $$` 和拖动分隔线前后的 `stty size`，在各格间切换核对文件面板目标。关闭一格后重新核对其他 shell 的 PID。审批夹具有效期为 8 秒。关闭应用后，脚本会验证测试 daemon 仍然在线，然后清理测试进程与临时目录。每次都用此脚本启动测试实例，退出后按 PID 停止访问辅助功能，避免应用以普通用户配置重开。
 

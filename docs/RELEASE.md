@@ -2,7 +2,7 @@
 
 CI 构建 macOS arm64、Windows x86-64 原生客户端和独立 Linux x86-64 daemon。GitHub Actions 保存构建产物，CNB 只检查文档。
 
-0.7.8 是最后一个保留 Tauri 源码的版本，后续版本将移除这部分代码。桌面发行物使用原生客户端。Intel Mac、Windows ARM 和独立 CLI 安装包暂停构建。macOS 本次包为 ad hoc 签名，未经 Apple 公证，首次启动可能需要在系统设置中允许。
+桌面发行物使用原生客户端；Tauri 桌面源码已在 0.7.8 之后从主分支移除，历史版本仍可在对应标签中查看。Intel Mac、Windows ARM 和独立 CLI 安装包暂停构建。macOS 本次包为 ad hoc 签名，未经 Apple 公证，首次启动可能需要在系统设置中允许。
 
 Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端方案，且社区有人愿意接手开发、测试与持续维护，项目会重新评估 Linux 桌面支持。此范围不影响 Linux 作为 SSH 目标主机。
 
@@ -14,7 +14,7 @@ Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端�
 | Windows 原生客户端 | 0.7.8 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
 | CLI、daemon、MCP server | 0.7.8 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
-两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。Windows x64 的交付物为 [EXE 安装包](../apps/windows/scripts/package-installer.ps1) 与校验文件。本机可另用 `-Archive` 生成便携 ZIP。
+两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows 或 Rust 包版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。Windows x64 的交付物为 [EXE 安装包](../apps/windows/scripts/package-installer.ps1) 与校验文件。本机可另用 `-Archive` 生成便携 ZIP。
 
 daemon API 版本跟随共享 Rust 包，变更时同步核对 `docs/api.yaml` 和命令契约。MCP 协议版本独立。破坏性变更应在 CHANGELOG 中明确说明。
 

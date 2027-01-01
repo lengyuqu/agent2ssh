@@ -14350,8 +14350,8 @@ paths:
         Requires the unrestricted admin token. Lists the built-in templates
         (`baseline`, `development`, `production`) with id, name, description
         and the files each will overwrite (`policy.toml` and
-        `execution_limits.toml`). Definitions are shared with the desktop UI
-        through `src/lib/config-templates.json`.
+        `execution_limits.toml`). Definitions live in
+        `src-tauri/src/config-templates.json` and are compiled into the daemon.
       responses:
         "200":
           description: Built-in templates in fixed order.

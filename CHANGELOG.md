@@ -8,6 +8,10 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ## [Unreleased]
 
+### Removed
+
+- **Tauri desktop application.** The React/Vite frontend (`src/`), the Tauri IPC layer (`src-tauri/src/tauri_commands.rs`, `src-tauri/src/main.rs`), the `tauri` Cargo feature with its plugins and `tauri-build`, the Tauri configuration, capabilities and generated schemas, the sidecar and updater manifests, and the npm toolchain are removed. The shared Rust core (`src-tauri/`), CLI, MCP server, daemon, browser console, and the macOS and Windows native clients are unchanged; `agent2ssh-app` is no longer built. The Cargo package is renamed `agent2ssh` and default features are empty. The built-in config templates moved to `src-tauri/src/config-templates.json`.
+
 ## [0.7.8] - 2027-01-02
 
 ### WebDAV V2

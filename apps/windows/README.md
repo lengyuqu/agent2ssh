@@ -141,7 +141,7 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 - 「活动」下的「审计」查询最近 50 条，可输入精确的主机别名。每行显示授权决定及执行结果。PTY 成功写入显示「已送入终端」。单次 exec 有退出状态时显示退出码。
 - 写入回复丢失时回查 daemon。窗口在确认状态前禁用该审批或执行开关，写入没有自动重试。daemon 更换后清理旧快照和事件，终端由用户重新打开。
 
-2026-12-17 在 Windows 11 x64 Build 26300 上验证 W4 Release 目录包。真实窗口覆盖本窗口 PTY、独立 exec、批准、拒绝、过期、重复点击、他端决定、执行开关与审计筛选。隔离代理切断事件流后，审批补查与去重通过。代理分别丢弃批准和暂停的实际回复，回查结果与 daemon 一致，两条路由各收到一次 POST。daemon 重启后能重新发现，窗口退出后共享 daemon 仍健康。独立目录冒烟、W3 完整无窗口矩阵和切页继续接收超过 2 MiB 的实窗回归均通过。其他机器、不同缩放与输入法，以及同机 Tauri 性能对照有待验证。
+2026-12-17 在 Windows 11 x64 Build 26300 上验证 W4 Release 目录包。真实窗口覆盖本窗口 PTY、独立 exec、批准、拒绝、过期、重复点击、他端决定、执行开关与审计筛选。隔离代理切断事件流后，审批补查与去重通过。代理分别丢弃批准和暂停的实际回复，回查结果与 daemon 一致，两条路由各收到一次 POST。daemon 重启后能重新发现，窗口退出后共享 daemon 仍健康。独立目录冒烟、W3 完整无窗口矩阵和切页继续接收超过 2 MiB 的实窗回归均通过。其他机器、不同缩放与输入法有待验证。
 
 ## W3 远端终端
 
@@ -302,8 +302,8 @@ pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -V2Chec
 ./apps/windows/scripts/test-pty.ps1 -Package $package
 # W4 真实窗口及断流、丢回复、重新发现
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Review -Container
-# W5 连续 20 轮 WinUI 终端生命周期及 Tauri 切回验收
-./apps/windows/scripts/test-pty.ps1 -Package $package -Lifecycle -Container -TauriExecutable $tauriExe
+# W5 连续 20 轮 WinUI 终端生命周期验收
+./apps/windows/scripts/test-pty.ps1 -Package $package -Lifecycle -Container
 # W7 同主机双开、后台接收和关闭隔离
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Tabs -Container
 # W8 双主机 SFTP 上传、下载、切页及取消
@@ -314,7 +314,7 @@ pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -V2Chec
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Workspace -Container
 ```
 
-`-Lifecycle` 需要交互式桌面、同基线的 Tauri Release 和空闲的回环端口 7722。W7 起，脚本检查重选同一主机、取消关页、独立关闭、旧 PTY 注销和其他 PTY 的远端命令结果。窗口退出后核对共享 daemon 的 PID。最后 Tauri 用同一份主机配置打开终端，执行一条合成命令并正常退出。
+`-Lifecycle` 需要交互式桌面和 Docker。W7 起，脚本检查重选同一主机、取消关页、独立关闭、旧 PTY 注销和其他 PTY 的远端命令结果。窗口退出后核对共享 daemon 的 PID。
 
 `-SftpTabs`、`-Splits` 和 `-Workspace` 需要交互式桌面和 Docker。测试以两个独立的回环 OpenSSH 夹具提供真实 SSH，只对 SFTP 子系统限速，以便在传输进行中切换标签或窗格。工作区专项还会在后台下载期间批准另一窗格的真实 PTY 命令，并检查文件摘要和两边的 SSH 登录次数。
 
@@ -418,5 +418,5 @@ $package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH Native win-x64 $(Get
 - 已有经过验证的发布目录时，可单独运行 `./apps/windows/scripts/package-installer.ps1 -Package $package -OutputDirectory ./apps/windows/artifacts/setup`。版本取自发布目录的 `versions.json`。必要时用 `-Compiler` 指定 ISCC.exe 的路径。
 - 发布到新目录，不覆盖旧版本。省略 `-OutputDirectory` 时使用带时间戳的默认目录。运行包包含 .NET 与 Windows App SDK。系统级组件仍需在独立机器上复验。
 - `prepare-ghostty.ps1` 在忽略的 `.build/` 下载并校验 Minisign，使用 [Ghostty 官方公钥](https://lib.ghostty.org/vt/installing.html) 验证发布清单签名，再按固定 SHA-256 校验 x64 压缩包。使用该包的 DLL、头文件和许可证。首次构建应用前可以单独运行此脚本。
-- `build.ps1` 按锁文件还原 NuGet 和 Cargo 依赖。Rust 构建输出隔离在 `.build/rust/`，不从 Tauri 的目标目录复用二进制。发布时显式包含应用 PRI 和两个 XBF 资源，缺失这些资源会导致窗口启动失败。
+- `build.ps1` 按锁文件还原 NuGet 和 Cargo 依赖。Rust 构建输出隔离在 `.build/rust/`，不复用其他构建目录的二进制。发布时显式包含应用 PRI 和两个 XBF 资源，缺失这些资源会导致窗口启动失败。
 - 冒烟测试需要已登录的交互式桌面。脚本在独立的中英文混合路径复制整个包，清除子进程的 .NET 和 NuGet 环境覆盖，PATH 仅保留 Windows 系统目录。分别核对三个辅助程序的版本。通过 UI Automation 启动、重建 VT、关闭、重开，确认四个关键模块均从该包加载。最后在临时副本内移走 DLL，验证缺失提示和正常退出。测试结束回收临时副本。界面文字和字体仍需目视复核。

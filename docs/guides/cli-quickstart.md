@@ -26,9 +26,7 @@ brew install agent2ssh
 
 ```bash
 git clone https://github.com/lengyuqu/agent2ssh.git
-cd agent2ssh
-npm install && npm run build
-cd src-tauri
+cd agent2ssh/src-tauri
 cargo build --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp
 cargo build --release --no-default-features --features daemon --bin agent2ssh-daemon
 ```
@@ -239,7 +237,7 @@ CLI 侧没有审批者，所以命中 `approval_policies` 时一律失败关闭�
 - 普通 `exec`：加 `--daemon <远端别名>`，请求转发到那台远端 daemon 的 `/exec`，审批在它那边完成。普通 `exec` 的本地路径直接建立 SSH 连接，它正在运行也一样；`--daemon localhost`（默认值）走的就是本地分支。
 - `session` / `forward`：**只有 daemon 路径**——默认打本地 daemon，`--daemon <远端别名>` 换成远端（`daemon_client`，`bin/agent2ssh.rs:2570-2840` 九处）。它们本来就能被审批，也没有 `--force`。
 - `exec-multi` / `playbook run`：有 `--force`，但没有 daemon 转发；命中策略只能改策略。
-- `sftp`：既没有转发也没有 `--force`（九个调用点都传 `false`）。要审批只能走 daemon 的 HTTP `/sftp/*` 路由；**桌面端不算出路**，它的 `authorize_desktop_operation`（`tauri_commands.rs:527`）同样没有审批处理器，和 CLI 一样失败关闭。
+- `sftp`：既没有转发也没有 `--force`（九个调用点都传 `false`）。要审批只能走 daemon 的 HTTP `/sftp/*` 路由；CLI 本地路径没有审批处理器，和 `exec-multi` 一样失败关闭。
 
 ### 托管 SSH 任务
 

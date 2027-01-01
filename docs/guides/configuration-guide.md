@@ -13,7 +13,7 @@ Agent2SSH 的所有配置和数据文件存储在 `~/.agent2ssh/` 目录下。�
   daemon.pid       # 守护进程 PID（自动管理）
   daemon.instance.json # daemon 实例记录（Windows / macOS，自动管理，见 daemon.pid 一节）
   daemon.config-id # 配置目录持久标识（自动生成，不是凭据）
-  daemon.owner     # 记录哪个 daemon 是桌面应用启动的（自动管理）
+  daemon.owner     # 旧版桌面应用启动 daemon 时的所有权记录（遗留，停止路径按 PID 与启动时间清理）
   audit.jsonl      # 执行审计日志（自动追加）
   app.log          # 结构化诊断日志（JSONL，自动轮转，写前脱敏）
   daemon.log       # daemon 的 stdout/stderr（原样落盘，不脱敏，仅在 spawn 新进程时按大小轮转）
@@ -157,7 +157,7 @@ macOS 原生版的「凭据」页显示当前 daemon 的凭据库状态。使用
 读取状态，或通过 `POST /secrets/unlock` 显式设置主密码（`intent: initialize`）或解锁已有库
 （`intent: unlock`）。daemon 会在库的状态与意图不符时拒绝操作。成功后同一进程立即使用已解锁的
 凭据，已打开的 PTY 继续运行。旧构建缺少 `/health` 的 `secrets.unlock` 能力时，原生版仍可使用
-已有功能，凭据管理仍用现有 CLI 或 Tauri 桌面入口。
+已有功能，凭据管理仍用现有 CLI。
 
 SSH 多轮认证提示使用 `/prompts/pending` 和 `/prompts/respond`。每个待应答问题只提供一个
 nonce 和服务器的问题文字。请在能确认来源时手动选择，因为服务端列表未提供主机或连接标识。
@@ -488,12 +488,6 @@ Get-Content -Raw .\password.txt | agent2ssh host add example --host example.com 
 活着但端点沉默 → `running-unhealthy`；活着 + 端点同 PID + 配置目录一致 + token 被接受 → `healthy`
 （仍然只是观察一致，不是绑定的身份，见 K14）。 macOS 未完成绑定时，诊断不会向 HTTP 端点发送管理员 token，`token` 恒为 `not checked`，即使健康响应一致也报告 `unverified`。PID 记录缺失时也报告 `unverified`，因为无法排除未被发现的进程；若 IPC 实例或 socket 有残留则提示检查残留。
 
-桌面设置面板的「Daemon health」区块消费同一份诊断（#21 前端接入）：面板打开、点击「Refresh daemon
-health」、以及执行启动/停止/重启/未验证关闭之后，各调用一次 `daemon_status`，在健康行下方显示
-`verdict`（非 healthy 时附 `next` 建议原文）。它只是显示：指示灯与「启动/停止」按钮的可用性仍由
-`/health` 探测决定，诊断本身不驱动任何按钮，也不发信号。每次调用会在 `app.log` 留一条 debug 记录
-（`daemon status checked`，含 verdict 与 record），所以面板不做轮询，只在上述时点各取一次。
-
 ### 清理残留记录（`daemon clear-stale --expect-pid N`）
 
 全平台可用。没有实例记录时，它只删除一条**仍与预期一致**的 PID 记录；存在实例记录时（macOS 的 IPC 残留、Windows 的崩溃发布残留）还需 `--expect-instance <实例ID>`：macOS 按下文的条件清理实例和 socket；Windows 要求 OS 明确判该 PID 不存在，且 `daemon.pid` 与 `daemon.instance.json` 都与命名实例逐字节一致，才删除这两份文件。所有路径均不发送信号。安全性来自锁内
@@ -522,7 +516,7 @@ macOS 的普通 PID 发现、状态诊断和显式兼容停止也使用有界、
 
 显式旧式 HTTP 停止仍是未绑定的风险例外：如果发现 IPC 实例或 socket 记录，客户端先进行上面的无密钥发现；IPC 证据不一致、不可检查或超时时，不发送 HTTP token 或关闭请求；发送前保留原 socket，再次复核记录、对端 PID 与 audit token，若连接关闭、出现非预期数据或观察到变化则拒绝。旧 daemon 没有 IPC 记录时仍可使用该明确例外；即使检查一致，也不能证明 HTTP 端点与 IPC 端点属于同一进程，token 仍可能暴露给错误端点。旧程序不遵守锁时的路径变化仍存在竞态。
 
-**macOS 保守策略（#25）**：普通 `daemon stop`、`daemon restart` 和桌面停止都走本机 Mach 私有端口：先用发现名做不带令牌的握手，核对内核给出的进程身份，再只向 daemon 返回的私有端口发送管理员令牌和一次停止请求，并以观察到进程退出为准。握手不成立时不发送任何请求；请求可能已送达但没有观察到退出时报告结果未知，保留记录，不重试。两种情况都不回退到 HTTP，也不按 PID 发信号，没有强制终止。这条路径不检查代码签名，尚未完成正式验收，不能当作已证明的进程对象绑定（见 [已知问题](../KNOWN-ISSUES.md) K14）。真正退出桌面时，macOS **不会**停止 daemon，也不向未绑定端点发送管理员 token；若存在 PID 记录、记录读失败，或健康端点报出 PID，会提示活动状态未知。系统或进程托管环境仍可能使 daemon 退出。关闭窗口默认只收到托盘。本机隔离桌面实验观察到 `loginwindow` 向测试 daemon 发送 SIGTERM；其他环境尚未验证。`/health` 和 PID 一致只是线索，不代表身份已绑定。新 daemon 的 HTTP `/shutdown` 默认返回 403；只有 daemon 启动环境显式设置 `AGENT2SSH_ALLOW_UNBOUND_HTTP_SHUTDOWN=1` 才开放旧路径；若 daemon 监听非回环地址，该开关也会允许有管理员令牌的远程 HTTP 请求。要承担风险并请求一次优雅关闭，可在数字 loopback 地址上使用 `agent2ssh daemon stop --allow-unbound-graceful` 或桌面确认操作：请求可能停错进程并向错误端点暴露管理员 token；客户端不会重试、强杀、清理 PID 或声称退出已确认；CLI 即使收到接受回执也以非零状态退出，提示结果未验证。旧 daemon 不认识此服务端开关，仍可能接收请求。这个开关仅影响 daemon 启动时的进程环境，设置在客户端环境里不能启用已运行 daemon 的路由。不要通过代理使用此例外；客户端无法识别所有本地代理。
+**macOS 保守策略（#25）**：普通 `daemon stop`、`daemon restart` 和客户端发起的停止都走本机 Mach 私有端口：先用发现名做不带令牌的握手，核对内核给出的进程身份，再只向 daemon 返回的私有端口发送管理员令牌和一次停止请求，并以观察到进程退出为准。握手不成立时不发送任何请求；请求可能已送达但没有观察到退出时报告结果未知，保留记录，不重试。两种情况都不回退到 HTTP，也不按 PID 发信号，没有强制终止。这条路径不检查代码签名，尚未完成正式验收，不能当作已证明的进程对象绑定（见 [已知问题](../KNOWN-ISSUES.md) K14）。退出原生客户端时，macOS **不会**停止 daemon，也不向未绑定端点发送管理员 token。系统或进程托管环境仍可能使 daemon 退出。本机隔离桌面实验观察到 `loginwindow` 向测试 daemon 发送 SIGTERM；其他环境尚未验证。`/health` 和 PID 一致只是线索，不代表身份已绑定。新 daemon 的 HTTP `/shutdown` 默认返回 403；只有 daemon 启动环境显式设置 `AGENT2SSH_ALLOW_UNBOUND_HTTP_SHUTDOWN=1` 才开放旧路径；若 daemon 监听非回环地址，该开关也会允许有管理员令牌的远程 HTTP 请求。要承担风险并请求一次优雅关闭，可在数字 loopback 地址上使用 `agent2ssh daemon stop --allow-unbound-graceful` ：请求可能停错进程并向错误端点暴露管理员 token；客户端不会重试、强杀、清理 PID 或声称退出已确认；CLI 即使收到接受回执也以非零状态退出，提示结果未验证。旧 daemon 不认识此服务端开关，仍可能接收请求。这个开关仅影响 daemon 启动时的进程环境，设置在客户端环境里不能启用已运行 daemon 的路由。不要通过代理使用此例外；客户端无法识别所有本地代理。
 
 **HTTP 停止回执（#20）**：daemon 对携带匹配 `expect_pid` 的成功请求返回 `checked_pid`，表示响应者声称完成了 PID 比较；空请求体没有该字段。旧 daemon 可能返回无回执的成功响应，客户端会继续兼容停止并在 CLI、桌面和日志提示检查未验证；无法由此判断 daemon 的版本。回执不证明响应者身份或进程已经退出。macOS 的普通 Mach 停止不使用该回执，显式 HTTP 兼容请求会显示回执状态，同时仍不声称身份或退出已验证。
 
@@ -545,7 +539,7 @@ macOS daemon PID 操作共用 `.daemon-pid.lock`：它须是当前用户拥有�
 - PID 文件为空、格式错误或 PID 为 0 时会原样保留并报错；启动和停止都不会把它当作不存在。写入可能尚未完成，可稍后重试；持续报错时先检查 daemon 进程与监听地址，确认没有相关进程后再手动处理文件
 - 如果守护进程异常退出，此文件可能残留；状态检查会核对健康响应里的 PID 与文件中的 PID，并确认当前配置的 token 能访问 daemon。文件位置来自 `AGENT2SSH_CONFIG_DIR`，相对值时按**读取它的进程**的工作目录解析（同一工作目录下 `./cfg` 就是 `cfg/`，不会多出一级；跨工作目录则是两个目录，谁都不会去猜）
 - 进程仍存在但身份不明，或守护进程存活但健康检查失败时，启动和停止会拒绝猜测并保留 PID 文件；非 macOS 的旧停止路径要求健康响应 PID 匹配、健康响应里的 `config_dir` 与本进程的配置目录一致，并使用当前配置的管理员 token 成功请求 `/shutdown`，先检查进程和监听地址后再处理。重命名的 daemon 可以通过匹配 PID 且接受当前 token 的健康响应显示为运行中，但不会仅凭该响应向其发送进程信号
-- `/shutdown` 接受一个可选的 `expect_pid`：调用方在认证通过后声明"我要停的是这个进程"，daemon 核对后不符就回 409 并继续运行。停止路径总是带上它，所以在健康检查和发请求之间监听者被换成另一个用同一 token 的 daemon（重启、重生成）时，停止会失败而不会落到新进程上。旧版本 daemon 不认识该字段、会照旧关闭自己；它的 200 与新版 daemon 核对通过后的 200 在客户端看来完全一样（都是 `{"ok":true}`），**带 `expect_pid` 的那一类 200 都会落进同一条 warn**（不带 body 的 `request_graceful_shutdown` 走另一支，不记 warn），所以这条 warn 只说明"这次停止没有拿到检查回执"，不能反推 daemon 版本——而 daemon 侧也帮不上忙：它只在 409 时写日志，核对通过不留痕，所以"日志里没有核对记录"什么也证明不了；显式传 `expect_pid: null` 会得到 400，想不检查就别带这个字段。健康响应里没有 `config_dir` 的旧 daemon 会被判为无法识别并拒绝停止，`daemon restart` 走的是同一条停止路径、同样会被拒，所以要带外停掉它：Unix 用 `kill <pid>`（SIGTERM 会走正常清理并删掉 PID 文件），Windows 没有 SIGTERM 处理路径、只能 `taskkill /PID <pid> /F`（跳过整个 drain，PID 文件会留在磁盘上），之后 `agent2ssh daemon start` 会把指向已死进程的 PID 文件当作 stale 清掉；若它反过来报「daemon PID N is live or cannot be verified」，说明那个 PID 已被别的进程复用，按上一段的办法核对后再处理。同一个带外出口也适用于另一种「无法识别」：**可执行名不在白名单**里的 daemon（重命名过，或直接跑 `src-tauri/binaries/` 下带 target triple 的那一份）。这类 daemon 的 `daemon status` 会照常说 running、`daemon start` 说 already running、`agent2ssh doctor` 的 `daemon health` 一项也报 `pass`，只有 `daemon stop` 与 `daemon restart` 以 `cannot be safely identified` 拒绝——因为状态判据（`daemon_matches_config`）不看可执行名，而停止路径的第一步（`daemon_process_start_time`）看。把二进制改回 `agent2ssh-daemon` 再停，或按上一句带外 kill。**桌面面板上还要多一层注意**：设置里的「停止」按钮能不能点，看的只是 `http://127.0.0.1:7722/health` 有没有回 200（前端 `daemonHealthy`），既不看进程名也不看 PID 文件——所以重命名 daemon 时它会**亮绿灯并且可点，点下去却报 `cannot be safely identified`**；同理，把 `AGENT2SSH_DAEMON_ADDR` 指到别处时面板完全不受影响（前端地址是硬编码的，见 L2-159），面板说健康、CLI 说连不上，两者都不是在说同一个 daemon。非 macOS 的关窗口退出路径更安静：它先用 `process_is_alive`（看名字）判断，名字不在白名单就直接返回，**连一条「为什么没停」的日志都不写**，所以「退出应用后 daemon 还在」在重命名过的 daemon 上是预期行为而不是故障，要停它就按上面的带外出口处理。`agent2ssh daemon rotate-token` 拒绝的情况不同：它比的是 `daemon_pid_state(pid) != Stale`，只要那只 daemon 还活着且身份可核实就拒绝，理由是对的（换掉令牌等于切断正在用它的人），与可执行名无关。**另一种同形的「无法识别」是地址指向别处**：`AGENT2SSH_DAEMON_ADDR` 指向另一台主机时，`stop_daemon_process` 先用**本机**进程表核对 PID（`daemon_process_start_time`），再向**该变量解析出的地址**要 `/health`，两个观察必然一处命中一处不命中，于是落到 `health PID, config directory, or admin token did not match` 那一支——**这句文案里没有任何一个词提到「你的地址在别处」**，与「本机 PID 被复用」完全同形；`daemon status` 同理会报 `cannot be verified`，`daemon token rotate` 也会被拒（它有两道闸：`daemon_pid_state(pid) != Stale` 和 `daemon_health_pid().is_some()`，远端活着时后者恒为真，所以共用 token 在远端存活期间本地换不掉——这未必是缺陷，换掉正在用的 token 会切断那只 daemon，但用户在本地看到的理由只提 PID，看不出真正原因是地址）。要停远端 daemon，就在那台机器上用它自己的 CLI；或者把变量恢复成本机地址再操作。该检查只能收窄竞态，不能消除它：见 `docs/KNOWN-ISSUES.md` 的 K14
+- `/shutdown` 接受一个可选的 `expect_pid`：调用方在认证通过后声明"我要停的是这个进程"，daemon 核对后不符就回 409 并继续运行。停止路径总是带上它，所以在健康检查和发请求之间监听者被换成另一个用同一 token 的 daemon（重启、重生成）时，停止会失败而不会落到新进程上。旧版本 daemon 不认识该字段、会照旧关闭自己；它的 200 与新版 daemon 核对通过后的 200 在客户端看来完全一样（都是 `{"ok":true}`），**带 `expect_pid` 的那一类 200 都会落进同一条 warn**（不带 body 的 `request_graceful_shutdown` 走另一支，不记 warn），所以这条 warn 只说明"这次停止没有拿到检查回执"，不能反推 daemon 版本——而 daemon 侧也帮不上忙：它只在 409 时写日志，核对通过不留痕，所以"日志里没有核对记录"什么也证明不了；显式传 `expect_pid: null` 会得到 400，想不检查就别带这个字段。健康响应里没有 `config_dir` 的旧 daemon 会被判为无法识别并拒绝停止，`daemon restart` 走的是同一条停止路径、同样会被拒，所以要带外停掉它：Unix 用 `kill <pid>`（SIGTERM 会走正常清理并删掉 PID 文件），Windows 没有 SIGTERM 处理路径、只能 `taskkill /PID <pid> /F`（跳过整个 drain，PID 文件会留在磁盘上），之后 `agent2ssh daemon start` 会把指向已死进程的 PID 文件当作 stale 清掉；若它反过来报「daemon PID N is live or cannot be verified」，说明那个 PID 已被别的进程复用，按上一段的办法核对后再处理。同一个带外出口也适用于另一种「无法识别」：**可执行名不在白名单**里的 daemon（重命名过或复制到别处的那一份）。这类 daemon 的 `daemon status` 会照常说 running、`daemon start` 说 already running、`agent2ssh doctor` 的 `daemon health` 一项也报 `pass`，只有 `daemon stop` 与 `daemon restart` 以 `cannot be safely identified` 拒绝——因为状态判据（`daemon_matches_config`）不看可执行名，而停止路径的第一步（`daemon_process_start_time`）看。把二进制改回 `agent2ssh-daemon` 再停，或按上一句带外 kill。`agent2ssh daemon rotate-token` 拒绝的情况不同：它比的是 `daemon_pid_state(pid) != Stale`，只要那只 daemon 还活着且身份可核实就拒绝，理由是对的（换掉令牌等于切断正在用它的人），与可执行名无关。**另一种同形的「无法识别」是地址指向别处**：`AGENT2SSH_DAEMON_ADDR` 指向另一台主机时，`stop_daemon_process` 先用**本机**进程表核对 PID（`daemon_process_start_time`），再向**该变量解析出的地址**要 `/health`，两个观察必然一处命中一处不命中，于是落到 `health PID, config directory, or admin token did not match` 那一支——**这句文案里没有任何一个词提到「你的地址在别处」**，与「本机 PID 被复用」完全同形；`daemon status` 同理会报 `cannot be verified`，`daemon token rotate` 也会被拒（它有两道闸：`daemon_pid_state(pid) != Stale` 和 `daemon_health_pid().is_some()`，远端活着时后者恒为真，所以共用 token 在远端存活期间本地换不掉——这未必是缺陷，换掉正在用的 token 会切断那只 daemon，但用户在本地看到的理由只提 PID，看不出真正原因是地址）。要停远端 daemon，就在那台机器上用它自己的 CLI；或者把变量恢复成本机地址再操作。该检查只能收窄竞态，不能消除它：见 `docs/KNOWN-ISSUES.md` 的 K14
 - daemon 成功绑定地址后才写 PID；已有健康端点或其他进程占用端口时，启动不会报告新进程已就绪。新创建的子进程未在启动期限内通过已认证健康检查时，启动器会终止并回收该子进程；若无法终止则保留或记录其 PID 以便人工检查
 - 非 macOS 上，已接受受保护关闭请求的 daemon 如果在 8 秒宽限内没有退出，自动停止和重启会尝试强制终止，然后只等 2 秒；仍未退出就报错并保留 PID 文件。**Windows 上这次终止只作用于发送 `/shutdown` 之前按创建时间绑定的那个进程对象**：绑定失败（拒绝访问、已退出或 PID 已复用）时不回退到按 PID 重开，而是保留记录并报错；绑定本身只申请 `SYNCHRONIZE|QUERY_LIMITED_INFORMATION`，强杀时才另开 `PROCESS_TERMINATE` 并复核创建时间。创建时间比较的精度取决于实例记录：新版 daemon 的 `daemon.instance.json` 携带 100 ns 原始 ticks，绑定与复核都按 ticks；旧 daemon 无记录时仍按整秒（见上文「Windows 实例记录」）。这 2 秒只是**最后一段**：一次停止按顺序还包含身份探测（`/health` 500 毫秒）、关闭请求（2 秒）、8 秒宽限、2 秒强制终止等待，最坏约 **12.5 秒**。进程快照是单 PID 刷新、读 `daemon.token` 是一次文件读，两者都在毫秒级；但**地址解析不受任何超时约束**（`to_socket_addrs` 在 `connect_timeout` 之前跑了，而 `AGENT2SSH_DAEMON_ADDR` 允许写主机名），所以配了主机名时「一次 stop 最多多久」没有上界，只按 12.5 秒算也不行。**另有一段的等待与地址无关，同样没有上界**：`.daemon-pid.lock` 走的是阻塞式 `lock_exclusive()`，没有超时（`store.rs` 的 `lock_config_file`），而 daemon 自己启动时要拿它写 PID 文件、收尾时要拿它删 PID 文件（`bin/agent2ssh-daemon.rs` 的 `write_daemon_pid` / `remove_daemon_pid_file_if`），启动器在失败清理时、CLI 与桌面在停止返回后也各要拿一次。所以一个卡住的持有者（被 `SIGSTOP` 的进程、不保证 `flock` 语义的网络文件系统）能让 `daemon start` 在「子进程已决定放弃」之后仍卡在删除那一步，也能让 `daemon stop` 在宽限超时把 daemon 强杀之后，卡在收尾的两步上——先由 `stop_daemon_process` 尾部清 `daemon.owner`（`clear_daemon_owner_if`，同一把锁），返回后调用方再删 PID 文件，两步各拿一次锁——两种都没有输出、没有上限，前面 12.5 秒的分解对这一段不适用。失败也不止两种：除了「进程忽略了终止请求」（强制终止后仍是 `StillRunning`）与「它已无法被确认成这个配置的 daemon」（`UnverifiedIdentity`），还有第三种 `UncertainExit`——读不到进程状态，而这一种可以在**进入宽限分支之前**就返回，此时根本没有任何信号发出去。区分线索在 `app.log`（不是 `daemon.log`：后者是 daemon 自己的 stdout/stderr 重定向）：出现 `daemon did not exit after a guarded shutdown; leaving it running` 说明宽限内它确实还在跑；报 `UncertainExit` 而没有这一条，说明问题在可观测性——从头就判定不出它在不在。检查 `app.log`、监听地址和系统进程信息，确定进程确实属于该配置后，由操作者自行决定如何停止；确认进程已退出后再重试启动。不能仅凭进程名、匿名健康响应或共享 token 确认身份
 
@@ -553,26 +547,7 @@ macOS daemon PID 操作共用 `.daemon-pid.lock`：它须是当前用户拥有�
 
 ## daemon.owner
 
-### 用途
-
-记录"哪个 daemon 是桌面应用自己启动的"。桌面应用退出时只会停止它启动的 daemon；由 CLI（`agent2ssh daemon start`）、MCP 客户端或手动启动的 daemon 不属于桌面应用，退出应用时会保持运行，以免中断正在使用它的 agent。
-
-### 文件格式
-
-```json
-{"pid":12345,"start_time":1761800000}
-```
-
-`start_time` 用来防止 PID 被系统回收后误认：只有 PID 和进程启动时间都对得上才算桌面应用启动的。
-
-### 注意事项
-
-- 由桌面应用在启动 daemon 时写入；停止时仅清理由相同 PID 和启动时间标识的记录，无法确认启动时间时保留；无需手动维护。新版写入和清理使用 `.daemon-pid.lock` 协调，旧版程序不参与此协议
-- 文件缺失、损坏或与当前 daemon 对不上，都视为"不是桌面应用启动的"，退出应用时不会停止它
-- 设置里的"停止 Daemon"按钮和 `agent2ssh daemon stop` 是明确的停止指令，不受此文件限制。但两者的门槛不同：CLI 的 `daemon stop` 会读 `daemon.pid`，读到损坏、权限不足或身份不可核实时会带着具体理由拒绝；桌面面板的指示灯与按钮可用性只看 `/health`（`api.ts` 的 `getDaemonHealth`），"停止 Daemon"按钮在 `/health` 不通时直接置灰，此时同一屏上的"启动"却仍可点，点下去才会把 PID 文件的真实错误显示在按钮下方。面板自 #21 前端接入后会在「Daemon health」区块下方显示 `daemon_status` 的只读 verdict 与建议（见上文「只读诊断」），但它不驱动按钮：所以「面板显示 Daemon unavailable」仍然既不等于「有残留记录」，也不等于「没有」——要判断记录状态看面板的诊断行，或用 `agent2ssh daemon status`
-- 桌面应用退出前，如果它启动的 daemon 里还有终端会话、常驻 shell、端口转发或待审批请求，会先弹窗确认，因为这些都只存在于 daemon 内存里，停止即丢失
-
----
+由旧版桌面应用（Tauri，0.7.8 后已移除）在启动 daemon 时写入的提示文件，格式为 `{"pid":12345,"start_time":1761800000}`。`start_time` 用于防止 PID 被回收后误认：只有 PID 与进程启动时间都对得上的记录才算数。现行原生客户端和 CLI 不再写入该文件；停止路径仍会在 PID 与启动时间匹配时清理它（`clear_daemon_owner_if`），写入与清理使用 `.daemon-pid.lock` 协调。`agent2ssh daemon stop` 是明确的停止指令，不受该文件限制，是否可停只取决于 `daemon.pid` 与身份核对。
 
 ## policy.toml / policy.json
 
@@ -1612,9 +1587,9 @@ shasum -a 256 -c <checksum> team-config.json
 | 变量 | 作用域 | 默认值 | 说明 |
 |------|--------|--------|------|
 | `AGENT2SSH_CONFIG_DIR` | 全部 | `~/.agent2ssh` | 覆盖配置与数据目录（`hosts.json`、`audit.jsonl`、`keys/`、`app.log` 等）。测试与多实例隔离常用；相对路径按各进程当前工作目录解析，跨目录启动 CLI 和 daemon 时应使用同一绝对路径。 |
-| `AGENT2SSH_SOURCE` | CLI / MCP / Tauri | 各 surface 自带标签（如 `cli`、`mcp`、`desktop`） | 覆盖审计与 Live Activity 中的来源标签，用于区分是哪个 agent/客户端发起的操作。 |
+| `AGENT2SSH_SOURCE` | CLI / MCP | 各 surface 自带标签（`cli`、`mcp`） | 覆盖审计与 Live Activity 中的来源标签，用于区分是哪个 agent/客户端发起的操作。 |
 | `AGENT2SSH_AUTO_REUSE` | daemon | `1` | SSH 命令与 SFTP 自动复用连接，最多保留 16 个目标，最后一个操作结束后空闲 120 秒回收。设为 `0` 并重启 daemon 可关闭自动复用，仍可用 `ssh_connect` 主动保持连接。 |
-| `AGENT2SSH_DAEMON_ADDR` | daemon（绑定）+ client（拨号，桌面窗口除外） | `127.0.0.1:7722` | 本地 daemon 的监听地址。daemon 按此绑定；CLI/MCP 客户端、Tauri 后端命令与 Webhook 链接经同一解析器（`local_daemon_url`）拨号，绑定到通配地址（`0.0.0.0`/`::`）时 client 自动回退到回环。**桌面窗口的直连请求不跟随此变量**：`src/api.ts` 的 `daemonUrl` 固定写 `http://127.0.0.1:7722`，健康指示、闸门状态、会话、终端 WebSocket 与 SSE 活动流（`/events/stream`，只有在订阅时才有请求）都打默认地址。所以把本变量改成非默认值后，CLI 与 MCP 正常，而桌面不只是显示 `Daemon unavailable`：窗口挂载时 `src/App.tsx` 的 `ensureLocalDaemon` 会调后端命令 `daemon_start`（它跟随本变量）真的在那个地址起一个 daemon，再用前端固定地址复查、永远复查不到，于是每次挂载都留下一次「启动成功」或「已有健康 daemon，跳过启动」的诊断加一块空面板。反复开关窗口不会堆进程（`daemon_start` 见 PID 文件里已有健康 daemon 就跳过），只会堆诊断行。绑定非回环地址会写一条 `warn` 诊断提示对外暴露。**把本变量指向另一台主机时，本机的 `daemon stop` 与 `daemon status` 必然失败**：停止路径先用本机进程表核对 PID、再向这个地址要 `/health`，两个观察必然一处命中一处不命中，于是报 `health PID, config directory, or admin token did not match`——**这句文案里没有一个词提到地址**。要停远端 daemon 就在那台机器上用它自己的 CLI（详见 `daemon.pid` 一节的停止说明）。 |
+| `AGENT2SSH_DAEMON_ADDR` | daemon（绑定）+ client（拨号） | `127.0.0.1:7722` | 本地 daemon 的监听地址。daemon 按此绑定；CLI/MCP 客户端、原生客户端与 Webhook 链接经同一解析器（`local_daemon_url`）拨号，绑定到通配地址（`0.0.0.0`/`::`）时 client 自动回退到回环。绑定非回环地址会写一条 `warn` 诊断提示对外暴露。**把本变量指向另一台主机时，本机的 `daemon stop` 与 `daemon status` 必然失败**：停止路径先用本机进程表核对 PID、再向这个地址要 `/health`，两个观察必然一处命中一处不命中，于是报 `health PID, config directory, or admin token did not match`——**这句文案里没有一个词提到地址**。要停远端 daemon 就在那台机器上用它自己的 CLI（详见 `daemon.pid` 一节的停止说明）。 |
 | `AGENT2SSH_ALLOW_UNBOUND_HTTP_SHUTDOWN` | macOS daemon | 未设置 | 仅值为 `1` 时启用旧版未绑定 HTTP `/shutdown`；必须设置在 daemon 启动环境。若监听非回环地址，远程管理员请求也受影响。 |
 | `AGENT2SSH_TRACE_ID` | CLI / MCP | 自动生成 | 由上游调用方（如 agent）注入的关联 ID，写入诊断 `trace_id` 字段并随转发请求透传，便于跨 surface 串联一次操作。 |
 | `AGENT2SSH_LOG` | daemon | `info` | daemon `tracing` 的 `EnvFilter` 级别（如 `debug`、`agent2ssh=debug,info`）。 |

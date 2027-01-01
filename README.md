@@ -76,14 +76,14 @@ V2 syncs connections, groups, proxies, supported preferences, snippets, playbook
 
 - **Native desktop clients.** macOS uses SwiftUI and AppKit. Windows 11 uses WinUI 3 and Win2D. Both use Ghostty VT for terminal state and connect to the same daemon API for SSH and management.
 - **Local Rust daemon.** `agent2ssh-daemon` listens on `127.0.0.1:7722` by default. It exposes HTTP for management, WebSocket for interactive terminals, and SSE for approvals and activity. It also serves the browser console at `/console`.
-- **Shared Rust core.** The daemon, CLI, MCP server, and Tauri app use the Rust library in `src-tauri/`. It provides embedded SSH via russh, host and credential storage, and execution policy. CLI and MCP routing depends on the operation.
+- **Shared Rust core.** The daemon, CLI, and MCP server use the Rust library in `src-tauri/`. It provides embedded SSH via russh, host and credential storage, and execution policy. CLI and MCP routing depends on the operation.
 - **Local configuration.** Host profiles, credentials, policy, and audit history use `~/.agent2ssh/` by default. Use a matching config directory and daemon address when running the clients together. [Configuration guide](docs/guides/configuration-guide.md)
 
 [Architecture diagram and request paths](docs/architecture.md#surfaces) · [Daemon API](docs/api.yaml)
 
 ## Platform support
 
-The project maintains native clients for Apple Silicon Macs (arm64) and Windows 11 x86-64 (x64). Version 0.7.8 is the final release retaining the Tauri sources; subsequent versions will remove them. The 0.7.8 desktop packages use the native clients.
+The project maintains native clients for Apple Silicon Macs (arm64) and Windows 11 x86-64 (x64). The 0.7.8 desktop packages use the native clients. The Tauri desktop app was removed after 0.7.8; its sources remain in earlier tags.
 
 **Linux desktop** builds and maintenance are on hold. The project will reconsider Linux desktop support if users want a native Linux client and community members step forward to build and maintain it. SSH connections to Linux hosts are unaffected.
 
@@ -115,4 +115,4 @@ The binaries land in `src-tauri/target/release/` by default. Match the MCP binar
 
 Agent2SSH is released under the [Apache License 2.0](LICENSE).
 
-russh provides the SSH transport. RSSH informed the terminal model and several execution and configuration components. Ghostty VT powers the native terminals. The cross-platform desktop app uses Tauri, React, and xterm.js. [russh](https://github.com/warp-tech/russh) · [Ghostty license](apps/macos/LICENSE-Ghostty.txt)
+russh provides the SSH transport. RSSH informed the terminal model and several execution and configuration components. Ghostty VT powers the native terminals. [russh](https://github.com/warp-tech/russh) · [Ghostty license](apps/macos/LICENSE-Ghostty.txt)

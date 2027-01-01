@@ -74,14 +74,14 @@ V2 同步连接、分组、代理、支持的偏好、片段、剧本、档案�
 
 - **原生桌面客户端。** macOS 使用 SwiftUI 和 AppKit，Windows 11 使用 WinUI 3 和 Win2D。两个客户端都用 Ghostty VT 管理终端状态，通过同一套 daemon API 使用 SSH 和管理功能。
 - **本地 Rust daemon。** `agent2ssh-daemon` 默认监听 `127.0.0.1:7722`。管理操作走 HTTP，交互终端走 WebSocket，审批和活动走 SSE。浏览器控制台位于 `/console`。
-- **共享 Rust 核心。** daemon、CLI、MCP 服务和 Tauri 应用共用 `src-tauri/` 下的 Rust 库。它通过 russh 提供嵌入式 SSH，并负责主机配置、凭据存储和执行策略。CLI 和 MCP 的路由取决于具体操作。
+- **共享 Rust 核心。** daemon、CLI 和 MCP 服务共用 `src-tauri/` 下的 Rust 库。它通过 russh 提供嵌入式 SSH，并负责主机配置、凭据存储和执行策略。CLI 和 MCP 的路由取决于具体操作。
 - **本地配置。** 主机配置、凭据、策略和审计记录默认保存在 `~/.agent2ssh/`。多个客户端一起使用时，配置目录和 daemon 地址应一致。 [配置指南](docs/guides/configuration-guide.md)
 
 [架构图和请求路径](docs/architecture.md#surfaces) · [Daemon API](docs/api.yaml)
 
 ## 平台支持
 
-当前维护 macOS Apple Silicon（arm64）和 Windows 11 x86-64（x64）两个原生客户端。0.7.8 是最后一个保留 Tauri 源码的版本，后续版本将移除这部分代码。本次桌面安装包使用原生客户端。
+当前维护 macOS Apple Silicon（arm64）和 Windows 11 x86-64（x64）两个原生客户端。本次桌面安装包使用原生客户端。Tauri 桌面版已在 0.7.8 之后移除，源码仍保留在更早的标签中。
 
 **Linux 桌面端**目前暂停构建和维护。如果用户认可 Linux 原生客户端方案，并有社区成员愿意接手开发、测试和长期维护，项目会再评估是否支持。通过 SSH 连接 Linux 主机不受影响。
 
@@ -113,4 +113,4 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default
 
 Agent2SSH 使用 [Apache 2.0 许可证](LICENSE)。
 
-russh 提供 SSH 传输。项目的终端模型以及部分执行和配置组件参考了 RSSH。原生终端使用 Ghostty VT，跨平台桌面版使用 Tauri、React 和 xterm.js。 [russh](https://github.com/warp-tech/russh) · [Ghostty 许可证](apps/macos/LICENSE-Ghostty.txt)
+russh 提供 SSH 传输。项目的终端模型以及部分执行和配置组件参考了 RSSH。原生终端使用 Ghostty VT。 [russh](https://github.com/warp-tech/russh) · [Ghostty 许可证](apps/macos/LICENSE-Ghostty.txt)
