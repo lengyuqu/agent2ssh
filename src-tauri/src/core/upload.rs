@@ -76,14 +76,31 @@ pub(super) fn copy(
     let offset = resume_offset(resume, existing, Some(meta.len()));
     ready(cancel)?;
     let mut output = if offset > 0 {
+        // Resume appends to a remote file this transfer did not write. Hold the
+        // handle and verify its existing bytes equal the local source prefix
+        // before changing anything; a mismatch leaves the remote file as-is.
+        let mut file = sftp
+            .open_mode(
+                remote,
+                OpenFlags::READ | OpenFlags::WRITE,
+                0o644,
+                OpenType::File,
+            )
+            .with_context(|| {
+                format!("failed to open remote file for resume {}", remote.display())
+            })?;
+        let length = file
+            .stat()?
+            .size
+            .context("remote size unavailable for resume")?;
+        ensure!(
+            length == offset,
+            "remote file changed while preparing resume: expected {offset} bytes, found {length}"
+        );
+        check_prefix(&mut input, &mut file, offset, cancel)?;
         input.seek(SeekFrom::Start(offset))?;
-        sftp.open_mode(
-            remote,
-            OpenFlags::WRITE | OpenFlags::APPEND,
-            0o644,
-            OpenType::File,
-        )
-        .with_context(|| format!("failed to open remote file for resume {}", remote.display()))?
+        file.seek(SeekFrom::Start(offset))?;
+        file
     } else {
         sftp.create(remote)
             .with_context(|| format!("failed to create remote file {}", remote.display()))?

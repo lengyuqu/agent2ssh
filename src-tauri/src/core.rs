@@ -3456,7 +3456,7 @@ pub async fn sftp_download_core_with_options(
 }
 
 /// Download into a resumable staging file, preserving the final destination
-/// until the byte limit and remote close are confirmed.
+/// until the byte limit, prefix verification and remote close are confirmed.
 fn download_sftp_file(
     sftp: &crate::transport::Sftp,
     remote_path: &str,
@@ -3465,14 +3465,53 @@ fn download_sftp_file(
     max_mb: u64,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<u64> {
-    use std::io::{Seek, SeekFrom};
     let mut remote_file = sftp
         .open(Path::new(remote_path))
         .with_context(|| format!("failed to open remote file {remote_path}"))?;
     let remote_size = remote_file.stat().ok().and_then(|stat| stat.size);
+    let total = stage_download_from_reader(
+        &mut remote_file,
+        remote_size,
+        local_path,
+        resume,
+        max_mb,
+        cancel,
+    )?;
+    remote_file.close()?;
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "transfer cancelled before download publish",
+        )
+        .into());
+    }
+    let part_path = format!("{local_path}.part");
+    std::fs::rename(&part_path, local_path).with_context(|| {
+        format!("failed to finalize download: rename {part_path} -> {local_path}")
+    })?;
+    Ok(total)
+}
+
+/// Copy `remote_file` into `{local_path}.part` and return the staged length;
+/// publishing (rename) stays with the caller so tests can drive the staging
+/// against an in-memory source.
+///
+/// A resumed transfer appends to bytes this call did not write. It verifies
+/// that those bytes are an exact prefix of the source before appending; on a
+/// mismatch the existing files stay untouched and the download fails instead
+/// of publishing a spliced file.
+fn stage_download_from_reader<R: std::io::Read + std::io::Seek>(
+    remote_file: &mut R,
+    remote_size: Option<u64>,
+    local_path: &str,
+    resume: bool,
+    max_mb: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64> {
+    use std::io::SeekFrom;
+    let cap = max_mb.saturating_mul(1024 * 1024);
     if let Some(size) = remote_size {
-        let cap_bytes = max_mb.saturating_mul(1024 * 1024);
-        if size > cap_bytes {
+        if size > cap {
             return Err(anyhow!(
                 "remote file is {size} bytes (>{max_mb} MiB); SFTP download is capped at \
              {max_mb} MiB. Use scp/rsync/sz to pull it locally, then analyze with a local tool"
@@ -3493,7 +3532,6 @@ fn download_sftp_file(
         part_existing
     };
     let offset = crate::sftp_transfer::resume_offset(resume, existing, remote_size);
-    let cap = max_mb.saturating_mul(1024 * 1024);
     if offset > cap {
         return Err(anyhow!(
             "remote file exceeds the {max_mb} MiB SFTP download limit"
@@ -3505,7 +3543,6 @@ fn download_sftp_file(
         );
     }
     let mut local_file = if offset > 0 {
-        remote_file.seek(SeekFrom::Start(offset))?;
         if resume_from_final {
             // Until the complete download publishes, preserve the old final file.
             let staged = std::fs::copy(local_path, &part_path)
@@ -3516,6 +3553,25 @@ fn download_sftp_file(
                 ));
             }
         }
+        // Resume appends to bytes on disk that may not belong to this source.
+        // Verify them against the source prefix before touching the file.
+        let mut staged_prefix = std::fs::File::open(&part_path)
+            .with_context(|| format!("failed to open local file for resume {part_path}"))?;
+        remote_file.seek(SeekFrom::Start(0))?;
+        let prefix_matches =
+            crate::sftp_transfer::prefixes_equal(remote_file, &mut staged_prefix, offset, cancel)?;
+        drop(staged_prefix);
+        if !prefix_matches {
+            if resume_from_final {
+                // The staged copy is ours and only exists for this attempt.
+                let _ = std::fs::remove_file(&part_path);
+            }
+            return Err(anyhow!(
+                "local file content conflict: the existing {offset} bytes in {part_path} do not \
+                 match the remote source; refusing to resume. Remove it or re-run without --resume"
+            ));
+        }
+        remote_file.seek(SeekFrom::Start(offset))?;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&part_path)
@@ -3526,7 +3582,7 @@ fn download_sftp_file(
     };
     let remaining = cap - offset;
     let (copied, exceeds) = crate::sftp_transfer::copy_cancellable_bounded(
-        &mut remote_file,
+        remote_file,
         &mut local_file,
         cancel,
         remaining,
@@ -3536,20 +3592,8 @@ fn download_sftp_file(
             "remote file exceeds the {max_mb} MiB SFTP download limit"
         ));
     }
-    remote_file.close()?;
     drop(local_file);
-    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Interrupted,
-            "transfer cancelled before download publish",
-        )
-        .into());
-    }
-    let total = offset + copied;
-    std::fs::rename(&part_path, local_path).with_context(|| {
-        format!("failed to finalize download: rename {part_path} -> {local_path}")
-    })?;
-    Ok(total)
+    Ok(offset + copied)
 }
 
 // ── SFTP directory operations ─────────────────────────────────────────────────
@@ -7864,5 +7908,108 @@ mod tests {
         let parsed: SshSyncDiff = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.matching.len(), 1);
         assert_eq!(parsed.conflicts[0].field, "hostname");
+    }
+
+    // ── SFTP download resume: prefix verification ──────────────────────────
+
+    fn sftp_stage_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "agent2ssh-download-stage-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn stage_download(
+        source: &[u8],
+        remote_size: Option<u64>,
+        local: &std::path::Path,
+        resume: bool,
+    ) -> Result<u64> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut remote = std::io::Cursor::new(source.to_vec());
+        super::stage_download_from_reader(
+            &mut remote,
+            remote_size,
+            &local.to_string_lossy(),
+            resume,
+            10,
+            &cancel,
+        )
+    }
+
+    #[test]
+    fn resumed_download_accepts_a_matching_prefix_and_rejects_a_spliced_file() {
+        let dir = sftp_stage_dir("prefix");
+        let local = dir.join("payload");
+        let part = dir.join("payload.part");
+
+        // Correct prefix: append only the tail.
+        std::fs::write(&part, b"abc").unwrap();
+        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
+        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        assert!(!local.exists());
+
+        // Same length, wrong bytes: refuse and leave the staging file as it was.
+        std::fs::write(&part, b"OLD").unwrap();
+        let error = stage_download(b"abcdef", Some(6), &local, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("content conflict"), "{error}");
+        assert_eq!(std::fs::read(&part).unwrap(), b"OLD");
+        assert!(!local.exists());
+    }
+
+    #[test]
+    fn resumed_download_from_the_final_file_keeps_it_when_the_prefix_differs() {
+        let dir = sftp_stage_dir("staged-final");
+        let local = dir.join("payload");
+        let part = dir.join("payload.part");
+
+        // Wrong prefix in the final file: the staged copy is dropped, the final stays.
+        std::fs::write(&local, b"OLD").unwrap();
+        let error = stage_download(b"abcdef", Some(6), &local, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("content conflict"), "{error}");
+        assert_eq!(std::fs::read(&local).unwrap(), b"OLD");
+        assert!(
+            !part.exists(),
+            "the staged copy must not outlive a refused resume"
+        );
+
+        // Matching prefix in the final file: stage the tail, keep the final until publish.
+        std::fs::write(&local, b"abc").unwrap();
+        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
+        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        assert_eq!(std::fs::read(&local).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn resumed_download_with_unknown_source_size_still_verifies_the_prefix() {
+        let dir = sftp_stage_dir("unknown-size");
+        let local = dir.join("payload");
+        let part = dir.join("payload.part");
+        std::fs::write(&part, b"OLD").unwrap();
+        let error = stage_download(b"abcdef", None, &local, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("content conflict"), "{error}");
+        assert_eq!(std::fs::read(&part).unwrap(), b"OLD");
+
+        std::fs::write(&part, b"abc").unwrap();
+        assert_eq!(stage_download(b"abcdef", None, &local, true).unwrap(), 6);
+        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+    }
+
+    #[test]
+    fn a_complete_or_longer_staging_file_restarts_instead_of_appending() {
+        let dir = sftp_stage_dir("restart");
+        let local = dir.join("payload");
+        let part = dir.join("payload.part");
+        std::fs::write(&part, b"abcdefg").unwrap();
+        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
+        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
     }
 }

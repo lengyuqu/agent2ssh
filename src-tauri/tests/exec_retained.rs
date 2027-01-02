@@ -739,6 +739,122 @@ async fn resumed_download_cancellation_preserves_final_file_and_same_destination
 
 #[tokio::test]
 #[serial_test::serial]
+async fn ordinary_sftp_resume_refuses_a_prefix_that_does_not_match_the_source() {
+    let Some(rig) = Rig::new("sftp-resume-prefix") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let remote = format!("/tmp/a2s-resume-prefix-{}", uuid::Uuid::new_v4());
+    let work = rig.dir.join("resume");
+    std::fs::create_dir_all(&work).unwrap();
+    let source = work.join("source");
+    let seed = work.join("seed");
+    let check = work.join("check");
+    std::fs::write(&source, b"abcdef").unwrap();
+    let upload = |local: &std::path::Path, resume: bool| agent2ssh::types::SftpUploadRequest {
+        host: "fixture".into(),
+        local_path: local.to_string_lossy().into_owned(),
+        remote_path: remote.clone(),
+        resume,
+        transfer_id: None,
+    };
+    let download = |local: &std::path::Path, resume: bool| agent2ssh::types::SftpDownloadRequest {
+        host: "fixture".into(),
+        remote_path: remote.clone(),
+        local_path: local.to_string_lossy().into_owned(),
+        resume,
+        transfer_id: None,
+        max_mb: Some(5),
+    };
+    let upload_seed = |bytes: &[u8]| {
+        std::fs::write(&seed, bytes).unwrap();
+        agent2ssh::core::sftp_upload_core(upload(&seed, false))
+    };
+
+    // Upload resume: same-length remote OLD must not be appended to.
+    upload_seed(b"OLD").await.unwrap();
+    let error = agent2ssh::core::sftp_upload_core(upload(&source, true))
+        .await
+        .expect_err("resume must refuse a mismatched remote prefix");
+    assert!(
+        format!("{error:#}").contains("content conflict"),
+        "{error:#}"
+    );
+    let _ = std::fs::remove_file(&check);
+    agent2ssh::core::sftp_download_core(download(&check, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&check).unwrap(),
+        b"OLD",
+        "a refused upload resume must leave the remote file untouched"
+    );
+
+    // Upload resume with the exact prefix completes the file.
+    upload_seed(b"abc").await.unwrap();
+    let resumed = agent2ssh::core::sftp_upload_core(upload(&source, true))
+        .await
+        .unwrap();
+    assert_eq!(resumed.bytes, 6);
+    let _ = std::fs::remove_file(&check);
+    agent2ssh::core::sftp_download_core(download(&check, false))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&check).unwrap(), b"abcdef");
+
+    // Download resume: .part holding OLD must be refused and kept as-is.
+    let target = work.join("downloaded");
+    let part = work.join("downloaded.part");
+    std::fs::write(&part, b"OLD").unwrap();
+    let error = agent2ssh::core::sftp_download_core(download(&target, true))
+        .await
+        .expect_err("resume must refuse a mismatched local prefix");
+    assert!(
+        format!("{error:#}").contains("content conflict"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&part).unwrap(), b"OLD");
+    assert!(!target.exists());
+
+    // Download resume with the exact .part prefix publishes the whole file.
+    std::fs::write(&part, b"abc").unwrap();
+    agent2ssh::core::sftp_download_core(download(&target, true))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+    assert!(!part.exists());
+
+    // Download resume falling back to the final file: OLD is refused and kept.
+    std::fs::write(&target, b"OLD").unwrap();
+    let error = agent2ssh::core::sftp_download_core(download(&target, true))
+        .await
+        .expect_err("resume must refuse a mismatched final-file prefix");
+    assert!(
+        format!("{error:#}").contains("content conflict"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+    assert!(
+        !part.exists(),
+        "the staged copy must not survive a refused resume"
+    );
+
+    // Matching final-file prefix is resumed and published.
+    std::fs::write(&target, b"abc").unwrap();
+    agent2ssh::core::sftp_download_core(download(&target, true))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+    assert!(!part.exists());
+
+    agent2ssh::core::sftp_remove_file_core("fixture", &remote, Some(5))
+        .await
+        .unwrap();
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn blocked_stdin_delivery_does_not_hide_output_or_stop_the_deadline() {
     let Some(_rig) = Rig::new("blocked-stdin") else {
         return;

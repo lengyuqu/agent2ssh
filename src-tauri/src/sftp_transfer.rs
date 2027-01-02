@@ -535,7 +535,9 @@ pub fn copy_cancellable_with_chunk<R: Read, W: Write>(
 ///   destination is already as large as (or larger than) the source — in which
 ///   case the caller should restart from scratch to avoid a corrupt/over-long
 ///   result;
-/// - `Some(existing)` when a partial transfer can be continued.
+/// - `Some(existing)` when a partial transfer can be continued. The offset is
+///   only a length decision: the caller must confirm the existing bytes equal
+///   the source's prefix (see [`prefixes_equal`]) before appending.
 pub fn resume_offset(resume: bool, existing: u64, total: Option<u64>) -> u64 {
     if !resume || existing == 0 {
         return 0;
@@ -545,6 +547,57 @@ pub fn resume_offset(resume: bool, existing: u64, total: Option<u64>) -> u64 {
         Some(t) if existing >= t => 0,
         _ => existing,
     }
+}
+
+/// Compare the first `len` bytes of `source` and `existing` (both read from
+/// their current position, so callers rewind first).
+///
+/// Returns `Ok(false)` when the bytes differ or when either reader ends before
+/// `len`; an I/O failure or cancellation is an `Err`. A resumed append is only
+/// valid when the destination already holds an exact prefix of the source, so
+/// callers refuse the transfer on `Ok(false)` instead of splicing two files.
+pub fn prefixes_equal<S: Read, E: Read>(
+    source: &mut S,
+    existing: &mut E,
+    len: u64,
+    cancel: &AtomicBool,
+) -> io::Result<bool> {
+    let mut left = vec![0u8; COPY_CHUNK];
+    let mut right = vec![0u8; COPY_CHUNK];
+    let mut remaining = len;
+    while remaining > 0 {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
+        }
+        let n = remaining.min(COPY_CHUNK as u64) as usize;
+        if !read_prefix_chunk(source, &mut left[..n])?
+            || !read_prefix_chunk(existing, &mut right[..n])?
+        {
+            return Ok(false);
+        }
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(true)
+}
+
+/// Fill `buf` from `reader`; `Ok(false)` means the reader ended first.
+fn read_prefix_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => return Ok(false),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -750,6 +803,49 @@ mod tests {
         assert_eq!(resume_offset(true, 1200, Some(1000)), 0);
         // Resuming with unknown total -> trust existing.
         assert_eq!(resume_offset(true, 500, None), 500);
+    }
+
+    #[test]
+    fn prefixes_equal_accepts_only_an_exact_prefix() {
+        let cancel = AtomicBool::new(false);
+        // The same length is not enough: OLD (3) and abc (3) must differ.
+        assert!(prefixes_equal(&mut &b"abcdef"[..], &mut &b"abc"[..], 3, &cancel).unwrap());
+        assert!(!prefixes_equal(&mut &b"abcdef"[..], &mut &b"OLD"[..], 3, &cancel).unwrap());
+        assert!(!prefixes_equal(&mut &b"abcdef"[..], &mut &b"abX"[..], 3, &cancel).unwrap());
+        // Either side ending before the requested prefix is a mismatch, not a match.
+        assert!(!prefixes_equal(&mut &b"ab"[..], &mut &b"abc"[..], 3, &cancel).unwrap());
+        assert!(!prefixes_equal(&mut &b"abc"[..], &mut &b"ab"[..], 3, &cancel).unwrap());
+        assert!(prefixes_equal(&mut &b""[..], &mut &b""[..], 0, &cancel).unwrap());
+    }
+
+    #[test]
+    fn prefixes_equal_spans_chunks_and_finds_a_tail_difference() {
+        let cancel = AtomicBool::new(false);
+        let source = vec![7u8; COPY_CHUNK * 2 + 5];
+        let mut existing = source.clone();
+        assert!(prefixes_equal(
+            &mut source.as_slice(),
+            &mut existing.as_slice(),
+            source.len() as u64,
+            &cancel
+        )
+        .unwrap());
+        let last = existing.len() - 1;
+        existing[last] = 8;
+        assert!(!prefixes_equal(
+            &mut source.as_slice(),
+            &mut existing.as_slice(),
+            source.len() as u64,
+            &cancel
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn prefixes_equal_honours_cancellation() {
+        let cancel = AtomicBool::new(true);
+        let error = prefixes_equal(&mut &b"abc"[..], &mut &b"abc"[..], 3, &cancel).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
     // ── A4: walk_local_dir tests ──────────────────────────────────────────
