@@ -649,6 +649,45 @@ private func makeDraft(initial: Data,
         #expect(model.text == "second")
     }
 
+    @Test func typingDuringAReloadSurvivesAndStaysDirty() async {
+        let fake = FakeEditorTransport(server: FakeEditorServer(bytes: Data("base\n".utf8)))
+        let (model, _) = makeDraft(initial: Data("base\n".utf8), transport: fake)
+        model.startLoad()
+        await model.waitForLoadForTest()
+        #expect(model.loaded && !model.isDirty)
+
+        let gate = EditorTestGate()
+        fake.nextReadGate = gate
+        model.confirmReload()
+        for _ in 0..<200 where fake.nextReadGate != nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fake.nextReadGate == nil, "reload read must be parked on the gate")
+        #expect(model.isTextEditable && model.loading, "editor accepts input while the reload read is in flight")
+
+        let typed = "base\ntyped during reload\n"
+        model.updateText(typed)
+        #expect(model.isDirty)
+
+        gate.open()
+        await model.waitForLoadForTest()
+        #expect(model.text == typed, "typed input must survive the reload that started before it")
+        #expect(model.isDirty, "draft must remain dirty after the reload")
+
+        // Edits made before (not during) a confirmed reload are still replaced.
+        let afterGate = EditorTestGate()
+        fake.server.bytes = Data("remote v3\n".utf8)
+        fake.nextReadGate = afterGate
+        model.confirmReload()
+        for _ in 0..<200 where fake.nextReadGate != nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fake.nextReadGate == nil)
+        afterGate.open()
+        await model.waitForLoadForTest()
+        #expect(model.text == "remote v3\n" && !model.isDirty, "reload without in-flight typing replaces the draft")
+    }
+
     @Test func lateReconcileReplyAfterReloadIsDiscardedByGeneration() async throws {
         let fake = FakeEditorTransport(server: FakeEditorServer(bytes: Data("base".utf8)))
         let (model, _) = makeDraft(initial: Data("base".utf8), transport: fake)

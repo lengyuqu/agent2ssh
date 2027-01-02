@@ -142,3 +142,24 @@ import Testing
     #expect(source.contains("close-pane-\\(session.host)-\\(session.number)"))
     #expect(source.contains(".allowsHitTesting(hovering)"))
 }
+
+@MainActor @Test func closingTheActiveRestoredTabKeepsASelectedTab() throws {
+    let host = Host(name: "a", host: "192.0.2.1")
+    let seed = TerminalTabs()
+    _ = seed.insert(host)
+    _ = seed.insert(host)
+    let draft = try #require(seed.workDraft())
+    seed.endAll()
+
+    let tabs = TerminalTabs()
+    #expect(tabs.restoreWorkDraft(draft))
+    let restoredA = try #require(tabs.tabs.first)
+    let restoredB = try #require(tabs.tabs.last)
+    #expect(tabs.currentTab === restoredB)
+
+    tabs.remove(restoredB)
+
+    #expect(tabs.currentTab === restoredA, "closing the active tab must select the remaining restored tab")
+    #expect(tabs.workDraft()?.tabs.count == 1, "recovery draft must still cover the remaining tab")
+    tabs.endAll()
+}

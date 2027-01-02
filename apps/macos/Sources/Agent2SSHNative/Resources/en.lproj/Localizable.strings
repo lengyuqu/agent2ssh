@@ -3587,6 +3587,8 @@
 "本次写入 SHA-256：%@；重读 SHA-256：%@" = "Written SHA-256: %@; re-read SHA-256: %@";
 "上次提交已写入并核对一致；保存期间的新修改尚未保存" = "The submitted version was written and verified; edits made during the save are not saved yet";
 "已保存并核对一致" = "Saved and verified";
+"已重新读取；读取期间的新编辑已保留，尚未保存" = "Reloaded; edits made during the reload are preserved and not saved yet";
+"已重新读取，内容与版本基线一致" = "Reloaded; the draft matches the version baseline";
 "服务端返回 verified=true，但重读核对失败：%@" = "The server returned verified=true, but read-back verification failed: %@";
 "远端文件已被其他修改改变，本次未覆盖。草稿已保留。" = "The remote file was changed elsewhere, so it was not overwritten. Draft preserved.";
 "远端原文件已消失，未自动新建。草稿已保留。" = "The original remote file disappeared; it was not recreated. Draft preserved.";

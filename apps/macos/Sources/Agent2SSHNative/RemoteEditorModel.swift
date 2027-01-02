@@ -91,9 +91,13 @@ final class RemoteDraftModel: Identifiable {
     private(set) var baselineSize: UInt64 = 0
     private(set) var baselineModifiedUnix: UInt64?
     /// Monotonic counter bumped only on whole-document replacement (initial
-    /// load / confirmed reload). The text view uses it to replace `.string`
-    /// and reset undo, rather than treating it as a keystroke echo.
+    /// load / confirmed reload with no edits during the read). The text view
+    /// uses it to replace `.string` and reset undo, rather than treating it as
+    /// a keystroke echo.
     private(set) var documentRevision: UInt64 = 0
+    /// Bumped on every accepted `updateText` so a read started earlier never
+    /// overwrites keystrokes typed while it was in flight.
+    @ObservationIgnored private var editRevision: UInt64 = 0
 
     // MARK: Save / reload / conflict state
 
@@ -295,6 +299,7 @@ final class RemoteDraftModel: Identifiable {
         loadTask?.cancel()
         let gen = UUID()
         loadGeneration = gen
+        let startedEditRevision = editRevision
         loading = true
         openFailure = nil
         if !loaded { text = "" }
@@ -321,7 +326,8 @@ final class RemoteDraftModel: Identifiable {
             do {
                 let page = try await self.readFile()
                 guard !self.closed, self.loadGeneration == gen else { return }
-                self.applyReadPage(page, allowReplaceText: allowReplaceText)
+                self.applyReadPage(page, allowReplaceText: allowReplaceText,
+                                   startedEditRevision: startedEditRevision)
             } catch {
                 guard !self.closed, self.loadGeneration == gen, !Task.isCancelled else { return }
                 self.loading = false
@@ -345,7 +351,8 @@ final class RemoteDraftModel: Identifiable {
         load(allowReplaceText: false)
     }
 
-    private func applyReadPage(_ page: RemoteEditorReadPage, allowReplaceText: Bool) {
+    private func applyReadPage(_ page: RemoteEditorReadPage, allowReplaceText: Bool,
+                               startedEditRevision: UInt64) {
         guard page.isComplete else {
             loading = false
             if page.truncated || page.bytes.count > RemoteEditorLimits.maxBytes
@@ -366,6 +373,34 @@ final class RemoteDraftModel: Identifiable {
             loading = false
             loaded = true
             openFailure = nil
+            if editRevision != startedEditRevision {
+                // Keystrokes typed while this read was in flight belong to the
+                // draft, same rule as finishSave: re-baseline onto what was
+                // just read, keep `text` (and its undo history) untouched.
+                // documentRevision is deliberately not bumped so the view
+                // does not replace `.string` and clear undo.
+                baselineText = decoded
+                encoding = decodedEncoding
+                baselineSHA256 = page.sha256
+                baselineSize = UInt64(page.bytes.count)
+                baselineModifiedUnix = page.modifiedUnix
+                captureLocalVersion(page)
+                currentByteCount = Data(text.utf8).count + (encoding.hasBOM ? 3 : 0)
+                isDirty = !text.utf8.elementsEqual(baselineText.utf8)
+                savePhase = .idle
+                remoteMissing = false
+                closeConfirmationPending = false
+                reloadConfirmationPending = false
+                statusMessage = isDirty
+                    ? L("已重新读取；读取期间的新编辑已保留，尚未保存")
+                    : L("已重新读取，内容与版本基线一致")
+                statusDetail = nil
+                statusTone = isDirty ? .info : .neutral
+                recoveryAttempt = nil
+                checkpoint(durable: true)
+                onStateChange()
+                return
+            }
             text = decoded
             selectedRange = NSRange(location: 0, length: 0)
             documentRevision &+= 1
@@ -467,6 +502,7 @@ final class RemoteDraftModel: Identifiable {
 
     func updateText(_ newText: String) {
         guard loaded, !closed, !isReadOnly else { return }
+        editRevision &+= 1
         if closeConfirmationPending { closeConfirmationPending = false }
         text = newText
         currentByteCount = Data(newText.utf8).count + (encoding.hasBOM ? 3 : 0)

@@ -244,11 +244,21 @@ final class TerminalTabs {
     }
 
     private func removeEmptyTab(_ tab: TerminalTab) {
+        let removedIndex = tabs.firstIndex { $0 === tab }
         recentTabs.removeAll { $0 == tab.id }
         tabs.removeAll { $0 === tab }
         guard currentTab === tab else { return }
         currentTab = nil
-        if let previous = tabs.first(where: { $0.id == recentTabs.first }) { select(previous) }
+        if let previous = tabs.first(where: { $0.id == recentTabs.first }) {
+            select(previous)
+        } else if !tabs.isEmpty {
+            // recentTabs only lists tabs activated this run (a restore selects
+            // just the active tab), so history can be empty while tabs remain.
+            // Fall back to the neighbour at the removed slot's position rather
+            // than leaving currentTab nil while tabs are still open.
+            let neighborIndex = min(max(removedIndex ?? 0, 0), tabs.count - 1)
+            select(tabs[neighborIndex])
+        }
     }
 
     func endAll() {
