@@ -6,7 +6,7 @@ This tree keeps documents that describe the current product. Completed plans, de
 
 ## Start here
 
-- [Help overview](guides/help.md) — desktop areas, common commands, safety notes
+- [Help overview](guides/help.md) — native client areas, common commands, safety notes
 - [CLI quickstart](guides/cli-quickstart.md)
 - [MCP quickstart](guides/mcp-quickstart.md)
 - [10-minute external setup](guides/external-user-10min.md)
