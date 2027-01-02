@@ -94,12 +94,12 @@ pub enum CommandAuthorizationError {
     Internal(String),
 }
 
-/// Sources that stand for a person at the keyboard: the desktop app and the
-/// CLI. Everything else (MCP, daemon, custom `AGENT2SSH_SOURCE` labels) counts
+/// Sources that stand for a person at the keyboard: the CLI. Everything else
+/// (MCP, daemon, native clients, custom `AGENT2SSH_SOURCE` labels) counts
 /// as AI/automation. An agent can still drive the CLI from a shell, so a
 /// human-only host is a guard rail against agent clients, not a boundary
 /// against a determined local process.
-pub const HUMAN_SOURCES: &[&str] = &["desktop", "cli"];
+pub const HUMAN_SOURCES: &[&str] = &["cli"];
 
 /// Whether `source` may operate `host`. Hosts default to AI-allowed, and an
 /// unknown host is left to the later stages to reject.
@@ -777,7 +777,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn human_only_host_refuses_ai_sources_and_audits_the_refusal() {
+    async fn human_only_host_refuses_non_cli_sources_and_audits_the_refusal() {
         let _dir = crate::store::TestConfigDir::new("humanonly");
         crate::store::save_config(&crate::types::AppConfig {
             secrets_generation: 0,
@@ -792,7 +792,7 @@ mod tests {
         .unwrap();
         let scope = None;
 
-        for source in ["mcp", "daemon", "my-agent"] {
+        for source in ["mcp", "daemon", "my-agent", "desktop", "native"] {
             let result =
                 authorize_command_with_approval(input_for(&scope, source, "vault"), |_| async {
                     panic!("a refused host must not reach approval")
@@ -803,7 +803,7 @@ mod tests {
                 "{source} must be refused on a human-only host"
             );
         }
-        for source in ["desktop", "CLI"] {
+        for source in ["cli", "CLI"] {
             let result =
                 authorize_command_with_approval(input_for(&scope, source, "vault"), |_| async {
                     panic!("uptime needs no approval")
@@ -824,7 +824,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(refused.len(), 3);
+        assert_eq!(refused.len(), 5);
         assert!(refused.iter().all(|entry| entry.host == "vault"));
     }
     /// A local target is not a host the flag can gate, and that is deliberate:
@@ -848,7 +848,7 @@ mod tests {
         let scope = None;
 
         for host in ["local", "local:gitbash", "local:cmd", "local:docker:abc123"] {
-            for source in ["mcp", "daemon", "desktop"] {
+            for source in ["mcp", "daemon", "native"] {
                 let result =
                     authorize_command_with_approval(input_for(&scope, source, host), |_| async {
                         panic!("uptime needs no approval")

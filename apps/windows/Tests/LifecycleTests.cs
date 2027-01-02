@@ -61,9 +61,9 @@ internal static class LifecycleTests
             Check(!string.IsNullOrWhiteSpace(subject.Title()), $"subject title {subject}");
         Equal("distinct subject enum values", required.Length, Enum.GetValues(typeof(ExitSubject)).Length);
 
-        // Explanations never promise remote command termination and pause text states exemptions.
+        // Explanations never promise remote command termination and pause text states its scope.
         string pause = GateControlModel.BuildPauseExplanation();
-        Check(pause.Contains("423") && pause.Contains("desktop") && pause.Contains("不会被中止"), "pause explanation scope");
+        Check(pause.Contains("423") && pause.Contains("所有来源") && pause.Contains("不会被中止"), "pause explanation scope");
         var pausedGate = new GateStatus("paused", "维护窗口", "native", DateTimeOffset.Parse("2026-12-22T01:02:03Z"));
         string resume = GateControlModel.BuildResumeExplanation(pausedGate);
         Check(resume.Contains("维护窗口") && resume.Contains("blocked") && resume.Contains("风险策略"), "resume explanation policy");

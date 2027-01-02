@@ -31,14 +31,12 @@ use crate::{
     types::{is_local_host, RiskLevel},
 };
 
-/// Set by the daemon adapter from the authenticated transport. Only an
-/// authenticated, human-operated desktop may be classified as Desktop.
+/// Set by the daemon adapter from the authenticated transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedSource {
     Daemon,
     Mcp,
     Cli,
-    Desktop,
 }
 
 impl ManagedSource {
@@ -47,7 +45,6 @@ impl ManagedSource {
             Self::Daemon => "daemon",
             Self::Mcp => "mcp",
             Self::Cli => "cli",
-            Self::Desktop => "desktop",
         }
     }
 }
@@ -279,7 +276,7 @@ impl<'a> ManagedAuthorizer<'a> {
             return ManagedReviewResult::Rejected(operation.reject(ErrorCode::ApprovalRejected));
         }
 
-        let live = match LivePolicy::load(context.source).await {
+        let live = match LivePolicy::load().await {
             Ok(policy) => policy,
             Err(code) => return ManagedReviewResult::Rejected(operation.reject(code)),
         };
@@ -348,7 +345,7 @@ impl PendingManagedApproval {
     /// change while waiting, even before the desktop sends a decision.
     pub async fn recheck(&mut self, context: &ManagedContext) -> Option<ManagedAuthorizationAudit> {
         let operation = self.operation.as_ref()?;
-        let result = match LivePolicy::load(context.source).await {
+        let result = match LivePolicy::load().await {
             Ok(policy) => operation.check_current(context, &policy).await,
             Err(code) => Err(code.into()),
         };
@@ -404,7 +401,7 @@ impl AuthorizedManagedOperation {
     }
 
     pub async fn recheck(&self, context: &ManagedContext) -> Result<(), ManagedFailure> {
-        let policy = LivePolicy::load(context.source).await?;
+        let policy = LivePolicy::load().await?;
         self.0.check_current(context, &policy).await
     }
 
@@ -525,9 +522,9 @@ struct LivePolicy {
 }
 
 impl LivePolicy {
-    async fn load(source: ManagedSource) -> Result<Self, ErrorCode> {
+    async fn load() -> Result<Self, ErrorCode> {
         let gate = load_execution_gate().map_err(|_| ErrorCode::PolicyDenied)?;
-        if gate_blocks_source(&gate, source.label()) {
+        if gate_blocks_source(&gate) {
             return Err(ErrorCode::GatePaused);
         }
         let approval = load_managed_approval_settings().map_err(|_| ErrorCode::PolicyDenied)?;
@@ -608,7 +605,7 @@ async fn assess_admission(
     plan: &OperationPlanV1,
     charge: bool,
 ) -> Result<(CommandAssessment, BoundSnapshot), ManagedFailure> {
-    let live = LivePolicy::load(context.source).await?;
+    let live = LivePolicy::load().await?;
     let snapshot = BoundSnapshot::new(context, &live)?;
     let targets = [(context.host.clone(), context.host_tags.clone())];
     {
@@ -731,7 +728,7 @@ async fn assess_command(
             "host_risk_override_blocked"
         };
         assessment.decision = Err(ManagedFailure::detail(ErrorCode::CommandBlocked, detail));
-    } else if context.source != ManagedSource::Desktop && !context.ai_allowed {
+    } else if !context.ai_allowed {
         assessment.decision = Err(ManagedFailure::detail(
             ErrorCode::PolicyDenied,
             "host_requires_human_operator",

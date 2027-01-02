@@ -1069,7 +1069,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_gate_status",
-                    "description": "Read the local daemon execution gate status. When paused, non-desktop daemon execution is rejected until resumed from CLI or desktop.",
+                    "description": "Read the local daemon execution gate status. When paused, daemon execution is rejected until resumed from CLI or desktop.",
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {

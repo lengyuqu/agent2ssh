@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn forces_ordinary_approval_and_limits_targets_to_selected_inventory() {
         let hosts = [json!({"name":"remote"})];
-        let mut request = json!({"playbook":"deploy","host":"remote","expected_playbook":{}, "expected_route":{}, "source":"desktop"});
+        let mut request = json!({"playbook":"deploy","host":"remote","expected_playbook":{}, "expected_route":{}, "source":"native"});
         assert!(Operation::PlaybookRun
             .validate(&mut request, &hosts)
             .is_ok());

@@ -1180,7 +1180,7 @@ async fn start_managed_on_route(
     } else {
         TransferRoutes::resolve(&host, &operation)?
     };
-    let source = super::source_or_env_for_request(body.source, "daemon")?;
+    let source = super::source_or_env(body.source, "daemon");
     let pf = super::preflight_guarded_request(
         &s,
         operation.rate_class(),

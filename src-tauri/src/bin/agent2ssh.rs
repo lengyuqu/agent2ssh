@@ -304,7 +304,7 @@ enum Commands {
         #[command(subcommand)]
         command: DaemonCommands,
     },
-    /// Pause non-desktop daemon execution through the global execution gate
+    /// Pause daemon execution through the global execution gate
     Pause {
         /// Output as JSON
         #[arg(long)]

@@ -27,8 +27,8 @@ use agent2ssh::execution_control::{
 };
 use agent2ssh::forward::*;
 use agent2ssh::gate::{
-    gate_blocks_source, load_execution_gate, save_execution_gate, source_can_bypass_gate,
-    ExecutionGateMode, ExecutionGateStatus,
+    gate_blocks_source, load_execution_gate, save_execution_gate, ExecutionGateMode,
+    ExecutionGateStatus,
 };
 use agent2ssh::health::{collect_health_snapshot, load_health_snapshot};
 use agent2ssh::highlight::{
@@ -647,20 +647,6 @@ fn source_or_env(source: Option<String>, default_source: &str) -> String {
         .unwrap_or_else(|| source_from_env(default_source))
 }
 
-fn source_or_env_for_request(
-    source: Option<String>,
-    default_source: &str,
-) -> Result<String, (StatusCode, Json<ErrorBody>)> {
-    let source = source_or_env(source, default_source);
-    if default_source != "desktop" && source_can_bypass_gate(&source) {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            "remote requests cannot claim the desktop execution source",
-        ));
-    }
-    Ok(source)
-}
-
 fn ensure_command_length(command: &str) -> Result<(), (StatusCode, Json<ErrorBody>)> {
     validate_command_length(command).map_err(|_| {
         err(
@@ -677,7 +663,7 @@ fn reject_if_gate_paused(
     command: &str,
 ) -> Result<(), (StatusCode, Json<ErrorBody>)> {
     let paused = match load_execution_gate() {
-        Ok(status) if !gate_blocks_source(&status, source) => return Ok(()),
+        Ok(status) if !gate_blocks_source(&status) => return Ok(()),
         Ok(status) => status,
         Err(e) => {
             // A gate that cannot be *read* and a gate an operator *paused* are
@@ -807,7 +793,7 @@ struct PreflightResult {
 /// The caller is responsible for incrementing `REQUEST_COUNT` at the handler
 /// entry (consistent with the other ~52 daemon handlers) before invoking this;
 /// this helper only performs the gate checks. The caller computes `source`
-/// itself (via `source_from_transport()` or `source_or_env_for_request(...)?`)
+/// itself (via `source_from_transport()` or `source_or_env(...)`)
 /// and passes it in, preserving its own source-resolution and `?`-error-
 /// propagation path.
 ///
@@ -3319,7 +3305,7 @@ async fn exec(
     let mut req = body.request;
     let expected_route = body.expected_route;
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let source = source_or_env_for_request(req.source.clone(), "daemon")?;
+    let source = source_or_env(req.source.clone(), "daemon");
     req.source = Some(source.clone());
     ensure_command_length(&req.command)?;
     let pf = preflight_rewritable_request(
@@ -3472,7 +3458,7 @@ async fn task_batch_lookup(
             "request_id must be 1–128 bytes",
         ));
     }
-    let source = source_or_env_for_request(query.source, "daemon")?;
+    let source = source_or_env(query.source, "daemon");
     let id = batch_receipt_id(&auth, &source, &request_id)?;
     let receipt = s
         .batch_receipts
@@ -3536,7 +3522,7 @@ async fn task_start_multi(
         agent2ssh::route_binding::validate_routes(&config, &targets, expected)
             .map_err(|e| err(StatusCode::CONFLICT, e))?;
     }
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     for host in &targets {
         check_daemon_scope(&auth.scope, host, &host_tags(host), &body.command)
             .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
@@ -3798,7 +3784,7 @@ async fn local_exec(
             .map_err(|error| container_capture_error(&error))?;
     }
 
-    let source = source_or_env_for_request(req.source.clone(), "daemon")?;
+    let source = source_or_env(req.source.clone(), "daemon");
     req.source = Some(source.clone());
     ensure_command_length(&req.command)?;
     let pf = preflight_guarded_request(
@@ -3871,7 +3857,7 @@ async fn exec_multi(
     agent2ssh::store::with_exec_audit_context(agent2ssh::store::ExecAuditContext::new(None), async move {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(hosts = ?body.hosts, command = %body.command, "exec-multi handler invoked");
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     ensure_command_length(&body.command)?;
     if body.strict_preflight {
         agent2ssh::core::validate_exec_multi_targets(body.hosts.clone(), body.tags.clone())
@@ -3944,7 +3930,7 @@ async fn exec_compare(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(hosts = ?body.hosts, command = %body.command, "exec-compare handler invoked");
     ensure_command_length(&body.command)?;
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     let targets = expand_exec_targets(&body.hosts, &body.tags).map_err(|e| err(StatusCode::BAD_REQUEST,e))?;
     if targets.is_empty() {return Err(err(StatusCode::BAD_REQUEST,"no hosts matched the requested hosts or tags"));}
     let target_label = target_host_label(&body.hosts, &body.tags);
@@ -4328,7 +4314,7 @@ async fn sftp_entries(
             &auth,
             &req.host,
             host_tags(&req.host),
-            source_or_env_for_request(body.source, "daemon")?,
+            source_or_env(body.source, "daemon"),
             &command,
             None,
             false,
@@ -4357,7 +4343,7 @@ async fn sftp_metadata(
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
+        source_or_env(body.source, "daemon"),
         &command,
         None,
         false,
@@ -4410,7 +4396,7 @@ async fn sftp_read_content(
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
+        source_or_env(body.source, "daemon"),
         &command,
         None,
         false,
@@ -4516,7 +4502,7 @@ async fn sftp_write_content(
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
+        source_or_env(body.source, "daemon"),
         &command,
         None,
         false,
@@ -4602,7 +4588,7 @@ async fn sftp_file_operation(
             &auth,
             &req.host,
             host_tags(&req.host),
-            source_or_env_for_request(body.source, "daemon")?,
+            source_or_env(body.source, "daemon"),
             &req.command(),
             None,
             false,
@@ -4632,7 +4618,7 @@ async fn sftp_upload(
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4660,7 +4646,7 @@ async fn sftp_download(
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4687,7 +4673,7 @@ async fn sftp_ls(
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4712,7 +4698,7 @@ async fn sftp_stat(
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4752,7 +4738,7 @@ async fn sftp_mkdir(
             &auth,
             &body.host,
             host_tags(&body.host),
-            source_or_env_for_request(body.source.clone(), "daemon")?,
+            source_or_env(body.source.clone(), "daemon"),
             &command,
             None,
             false,
@@ -4799,7 +4785,7 @@ async fn sftp_rename(
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4831,7 +4817,7 @@ async fn sftp_rm(
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4862,7 +4848,7 @@ async fn sftp_rmdir(
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -4911,7 +4897,7 @@ async fn preflight_sftp_rm_rf(
         auth,
         &body.host,
         host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
+        source_or_env(body.source.clone(), "daemon"),
         &command,
         None,
         false,
@@ -5003,7 +4989,7 @@ async fn session_open(
 ) -> Result<Json<IdBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(host = %body.host, "session_open invoked");
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     let tags = host_tags(&body.host);
     reject_if_gate_paused(&source, &body.host, "session_open")?;
     check_daemon_scope(&auth.scope, &body.host, &tags, "session_open")
@@ -5119,7 +5105,7 @@ async fn session_write(
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let uuid = Uuid::parse_str(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     let targets = s
         .limiter
         .lock()
@@ -5227,7 +5213,7 @@ async fn session_read(
 ) -> Result<Json<OutputBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let uuid = Uuid::parse_str(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let source = source_or_env_for_request(q.source, "daemon")?;
+    let source = source_or_env(q.source, "daemon");
     let (session_host, session_tags) = s
         .limiter
         .lock()
@@ -5269,7 +5255,7 @@ async fn session_close(
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let uuid = Uuid::parse_str(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let source = source_or_env_for_request(q.source, "daemon")?;
+    let source = source_or_env(q.source, "daemon");
     let (session_host, session_tags) = s
         .limiter
         .lock()
@@ -5439,7 +5425,7 @@ async fn resident_session_open(
         ));
     }
 
-    let source = source_or_env_for_request(req.source.clone(), "daemon")?;
+    let source = source_or_env(req.source.clone(), "daemon");
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
         ExecutionClass::Exec,
@@ -5530,7 +5516,7 @@ async fn resident_session_exec(
         )
     })?;
 
-    let source = source_or_env_for_request(req.source.clone(), "daemon")?;
+    let source = source_or_env(req.source.clone(), "daemon");
     ensure_command_length(&req.command)?;
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
@@ -7052,7 +7038,7 @@ async fn run_playbook_owned(
     Json(body): Json<PlaybookRunBody>,
 ) -> Result<Json<PlaybookRunResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let source = source_or_env_for_request(body.source, "daemon")?;
+    let source = source_or_env(body.source, "daemon");
     let run_id = body.run_id.unwrap_or_else(Uuid::new_v4);
     let change_id = body.change_id.or_else(|| Some(run_id.to_string()));
     let reason = Some(format!(
@@ -7292,7 +7278,7 @@ async fn playbook_start(
     use work_receipts::ReceiptState;
     let id = body.run_id.unwrap_or_else(Uuid::new_v4);
     body.run_id = Some(id);
-    body.source = Some(source_or_env_for_request(body.source.take(), "daemon")?);
+    body.source = Some(source_or_env(body.source.take(), "daemon"));
     let fingerprint = work_receipts::fingerprint(&body)?;
     if !scope_allows_observe_host(&auth, &body.host) {
         return Err(err(StatusCode::FORBIDDEN, "scope denied for host"));
@@ -7851,7 +7837,7 @@ async fn proxy_exec(
     Json(mut req): Json<ExecRequest>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let source = source_or_env_for_request(req.source.clone(), "daemon_proxy")?;
+    let source = source_or_env(req.source.clone(), "daemon_proxy");
     req.source = Some(source.clone());
 
     // If alias is "localhost", execute locally
@@ -8407,7 +8393,6 @@ async fn terminal_broadcast_preview_results(
     drop(registry);
 
     let gate = load_execution_gate().ok();
-    let source = "daemon_terminal_broadcast";
     let mut results = Vec::with_capacity(request.targets.len());
     for (target, endpoint) in request.targets.iter().zip(endpoints) {
         let mut result = TerminalBroadcastTargetResult {
@@ -8450,7 +8435,7 @@ async fn terminal_broadcast_preview_results(
         }
         if gate
             .as_ref()
-            .is_some_and(|status| gate_blocks_source(status, source))
+            .is_some_and(|status| gate_blocks_source(status))
         {
             result.error = Some("execution gate paused".to_string());
             results.push(result);
@@ -9640,18 +9625,7 @@ async fn exec_stream(
                 return;
             }
         };
-        let source = match source_or_env_for_request(req.source.clone(), "daemon_ws") {
-            Ok(source) => source,
-            Err((_, Json(body))) => {
-                let mut s = socket.lock().await;
-                let _ = s
-                    .send(Message::Text(
-                        serde_json::json!({"type":"error","error":body.error}).to_string().into(),
-                    ))
-                    .await;
-                return;
-            }
-        };
+        let source = source_or_env(req.source.clone(), "daemon_ws");
         req.source = Some(source.clone());
         if let Err((_, Json(body))) = ensure_command_length(&req.command) {
             let mut s = socket.lock().await;
@@ -11658,17 +11632,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_request_source_cannot_claim_desktop() {
-        assert_eq!(
-            source_or_env_for_request(Some("mcp".into()), "daemon").unwrap(),
-            "mcp"
-        );
-
-        let rejection = source_or_env_for_request(Some("desktop".into()), "daemon").unwrap_err();
-        assert_eq!(rejection.0, StatusCode::FORBIDDEN);
-    }
-
-    #[test]
     fn daemon_token_loader_preserves_existing_non_empty_token() {
         let temp =
             std::env::temp_dir().join(format!("agent2ssh-daemon-token-{}", uuid::Uuid::new_v4()));
@@ -11734,11 +11697,11 @@ mod tests {
     }
 
     #[test]
-    fn paused_gate_rejects_non_desktop_source_and_writes_audit() {
+    fn paused_gate_rejects_source_and_writes_audit() {
         with_temp_config(|| {
             save_execution_gate(
                 ExecutionGateMode::Paused,
-                Some("desktop".into()),
+                Some("cli".into()),
                 Some("maintenance".into()),
             )
             .unwrap();
@@ -11826,10 +11789,10 @@ mod tests {
     }
 
     #[test]
-    fn paused_gate_allows_desktop_source() {
+    fn paused_gate_rejects_desktop_source_too() {
         with_temp_config(|| {
-            save_execution_gate(ExecutionGateMode::Paused, Some("desktop".into()), None).unwrap();
-            assert!(reject_if_gate_paused("desktop", "test-host", "uptime").is_ok());
+            save_execution_gate(ExecutionGateMode::Paused, Some("cli".into()), None).unwrap();
+            assert!(reject_if_gate_paused("desktop", "test-host", "uptime").is_err());
         });
     }
 

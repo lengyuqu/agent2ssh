@@ -441,7 +441,7 @@ pub(super) async fn start(
             "read budget must be 1–5242880 bytes; listing budget must be 1–5000 entries",
         ));
     }
-    body.source = Some(source_or_env_for_request(body.source.take(), "daemon")?);
+    body.source = Some(source_or_env(body.source.take(), "daemon"));
     let id = body.batch_id.unwrap_or_else(Uuid::new_v4);
     body.batch_id = Some(id);
     let fingerprint = work_receipts::fingerprint(&body)?;

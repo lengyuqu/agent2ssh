@@ -649,7 +649,7 @@ pub(super) async fn start_task(
 ) -> Result<Json<Value>, HttpError> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let mut request = body.request;
-    let source = source_or_env_for_request(request.source.clone(), "daemon")?;
+    let source = source_or_env(request.source.clone(), "daemon");
     request.source = Some(source);
     ensure_command_length(&request.command)?;
     agent2ssh::session::resolve_host(&request.host).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;

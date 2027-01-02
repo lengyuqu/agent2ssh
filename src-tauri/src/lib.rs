@@ -133,8 +133,8 @@ pub use forward::{
     MultiForwardRule,
 };
 pub use gate::{
-    execution_gate_blocks_source, gate_blocks_source, load_execution_gate, save_execution_gate,
-    source_can_bypass_gate, ExecutionGateMode, ExecutionGateStatus,
+    gate_blocks_source, load_execution_gate, save_execution_gate, ExecutionGateMode,
+    ExecutionGateStatus,
 };
 pub use health::{
     collect_health_snapshot, load_health_snapshot, HealthSnapshot, HostHealthSnapshot,

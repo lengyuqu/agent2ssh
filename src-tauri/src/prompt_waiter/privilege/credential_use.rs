@@ -446,7 +446,7 @@ fn audit(context: &Context, result: CredentialUseStatus) {
             context.plan.source.as_str(),
             format!("task {}", context.task_id),
         ),
-        Context::Terminal(context) => ("desktop", format!("pane {}", context.pane)),
+        Context::Terminal(context) => ("native", format!("pane {}", context.pane)),
     };
     crate::store::append_operation_audit(
         source,

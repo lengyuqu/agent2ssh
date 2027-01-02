@@ -77,11 +77,11 @@ internal sealed class GateControlModel
     internal static string BuildPauseExplanation()
     {
         return "暂停将阻止的新请求：\n" +
-            "· 非 desktop 来源（MCP、CLI、原生客户端 native、daemon_terminal 等）经 daemon 新发起的命令执行、" +
+            "· 所有来源（CLI、MCP、原生客户端 native、daemon_terminal 等）经 daemon 新发起的命令执行、" +
             "批量执行、Playbook、命令片段与后台执行派发，以及新交互终端会话接入（返回 HTTP 423，并记审计）。\n" +
             "对已有运行中任务的影响：\n" +
             "· 已经运行中的任务不会被中止，会继续执行至完成或超时；已建立的交互式终端连接不会被强制断开。\n" +
-            "· 交互终端内已建立连接后的部分操作仍受各自接口校验约束；来源为 desktop 的请求豁免执行 Gate。\n" +
+            "· 交互终端内已建立连接后的部分操作仍受各自接口校验约束。\n" +
             "共享 daemon 不会因暂停或关闭本窗口而停止。";
     }
 

@@ -24,7 +24,7 @@ public sealed partial class MainWindow
     private void PopulateAuditFilters()
     {
         if (auditFiltersReady) return;
-        AuditSource.ItemsSource = new[] { "全部来源", "cli", "mcp", "daemon", "native", "desktop", "tui" };
+        AuditSource.ItemsSource = new[] { "全部来源", "cli", "mcp", "daemon", "native", "tui" };
         AuditDecision.ItemsSource = new[]
         {
             "全部决定", "approved", "approved_rewritten", "rejected", "timed_out", "auto_allowed", "blocked"

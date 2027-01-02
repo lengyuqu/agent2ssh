@@ -71,16 +71,8 @@ pub fn save_execution_gate(
     Ok(status)
 }
 
-pub fn source_can_bypass_gate(source: &str) -> bool {
-    source.trim().eq_ignore_ascii_case("desktop")
-}
-
-pub fn gate_blocks_source(status: &ExecutionGateStatus, source: &str) -> bool {
-    status.mode == ExecutionGateMode::Paused && !source_can_bypass_gate(source)
-}
-
-pub fn execution_gate_blocks_source(source: &str) -> Result<bool> {
-    Ok(gate_blocks_source(&load_execution_gate()?, source))
+pub fn gate_blocks_source(status: &ExecutionGateStatus) -> bool {
+    status.mode == ExecutionGateMode::Paused
 }
 
 #[cfg(test)]
@@ -91,19 +83,17 @@ mod tests {
     fn default_gate_is_active() {
         let status = ExecutionGateStatus::default();
         assert_eq!(status.mode, ExecutionGateMode::Active);
-        assert!(!gate_blocks_source(&status, "mcp"));
+        assert!(!gate_blocks_source(&status));
     }
 
     #[test]
-    fn paused_gate_blocks_non_desktop_sources() {
+    fn paused_gate_blocks_every_source() {
         let status = ExecutionGateStatus {
             mode: ExecutionGateMode::Paused,
             updated_at: None,
             updated_by: Some("cli".into()),
             reason: Some("maintenance".into()),
         };
-        assert!(gate_blocks_source(&status, "cli"));
-        assert!(gate_blocks_source(&status, "mcp"));
-        assert!(!gate_blocks_source(&status, "desktop"));
+        assert!(gate_blocks_source(&status));
     }
 }

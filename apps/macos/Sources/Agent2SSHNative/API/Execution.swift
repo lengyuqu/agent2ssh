@@ -13,8 +13,7 @@ struct ExecutionRequest: Encodable, Equatable, Sendable {
     var changeId: String? = nil
     var sideEffect: String? = nil
     /// The daemon treats this as the caller label shown on approval cards and
-    /// audit rows. "desktop" is refused for remote HTTP callers; "native" is
-    /// the honest label for this app.
+    /// audit rows.
     var source: String? = "native"
     var requestId: String? = nil
     var expectedRoute: RemoteEditorRoutePayload? = nil

@@ -46,7 +46,7 @@ pub(super) async fn start(
     }
     validate_request_id(&body.request_id)?;
     ensure_command_length(&request.command)?;
-    request.source = Some(source_or_env_for_request(request.source, "daemon")?);
+    request.source = Some(source_or_env(request.source, "daemon"));
     check_daemon_scope(
         &auth.scope,
         &request.host,
@@ -251,7 +251,7 @@ pub(super) async fn lookup(
     Query(query): Query<LookupQuery>,
 ) -> Response {
     validate_request_id(&query.request_id)?;
-    let source = source_or_env_for_request(query.source, "daemon")?;
+    let source = source_or_env(query.source, "daemon");
     state
         .local_tasks
         .lookup(&auth, &source, &query.request_id)

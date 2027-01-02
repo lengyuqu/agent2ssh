@@ -729,7 +729,7 @@ async fn live_route_scope_authorization_credentials_and_policy_invalidate_a_wait
                     ..DaemonScope::default()
                 })
             }
-            "source" => context.source = ManagedSource::Desktop,
+            "source" => context.source = ManagedSource::Cli,
             "ai" => context.ai_allowed = false,
             "limits" => config.write("execution_limits.toml", "default_source_per_minute = 1\n"),
             "blocked" => config.write("risk_rules.toml", "[blocked]\npatterns = ['id']\n"),
