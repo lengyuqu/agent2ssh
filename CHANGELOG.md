@@ -17,6 +17,10 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 - **Tauri desktop application.** The React/Vite frontend (`src/`), the Tauri IPC layer (`src-tauri/src/tauri_commands.rs`, `src-tauri/src/main.rs`), the `tauri` Cargo feature with its plugins and `tauri-build`, the Tauri configuration, capabilities and generated schemas, the sidecar and updater manifests, and the npm toolchain are removed. The shared Rust core (`src-tauri/`), CLI, MCP server, daemon, browser console, and the macOS and Windows native clients are unchanged; `agent2ssh-app` is no longer built. The Cargo package is renamed `agent2ssh` and default features are empty. The built-in config templates moved to `src-tauri/src/config-templates.json`.
 
+### Fixed
+
+- **Ordinary SFTP resume verifies the existing bytes before appending.** `--resume` / `resume: true` on `sftp get` and `sftp put` (and the MCP `ssh_sftp_download` / `ssh_sftp_upload` tools, which share the same core) appended from the destination's current length without checking what those bytes were, so a same-length stale `.part`, a stale final file picked as the resume base, or an unrelated remote file produced a "successful" spliced file (`OLD` + `def` = `OLDdef`). Both directions now compare the existing prefix with the source before touching it: a download checks the `.part` (or the copy staged from the final file) against the remote stream, an upload holds the remote handle and checks its existing bytes against the local file. A mismatch fails with a `content conflict` error, leaves the pre-existing files untouched (the staged copy from a final-file fallback is removed) and publishes nothing; matching prefixes resume exactly as before. Pinned by `prefixes_equal_*` and `resumed_download_*` unit tests in `src-tauri/src/sftp_transfer.rs` / `src-tauri/src/core.rs`, and by `ordinary_sftp_resume_refuses_a_prefix_that_does_not_match_the_source` in `tests/exec_retained.rs` against a real sshd.
+
 ## [0.7.8] - 2027-01-02
 
 ### WebDAV V2
