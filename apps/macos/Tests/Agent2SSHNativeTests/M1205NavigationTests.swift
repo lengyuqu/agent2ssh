@@ -4,7 +4,7 @@ import Testing
 
 @Suite @MainActor
 struct M1205NavigationTests {
-    @Test func menuAndPaletteUseTaurisNineModulePositions() throws {
+    @Test func menuAndPaletteUseNineModulePositions() throws {
         let expected = [
             "approvals", "dashboard", "terminal", "execute", "hosts",
             "files-sessions", "tunnels", "audit", "activity",
@@ -22,7 +22,7 @@ struct M1205NavigationTests {
         #expect(items.first { $0.id == "module:execute" }?.isEnabled == false)
     }
 
-    @Test func relatedModulesMirrorTaurisNavigation() {
+    @Test func relatedModulesMirrorNavigation() {
         let expected: [NavigationModule: [NavigationModule]] = [
             .hosts: [.execute, .files, .tunnels, .terminal, .audit, .topology],
             .topology: [.hosts, .tunnels], .proxies: [.hosts], .terminal: [.hosts],

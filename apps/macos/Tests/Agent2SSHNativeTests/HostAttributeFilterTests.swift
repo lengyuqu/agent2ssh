@@ -5,8 +5,8 @@ import Testing
 /// M12 主机属性筛选与显示字段.
 ///
 /// The filter's semantics are deliberately pinned here, independent of SwiftUI:
-/// one attribute's values are OR (each a trimmed, case-insensitive substring,
-/// like Tauri's `matchesFilter` / `matchesTag`), different attributes are AND,
+/// one attribute's values are OR (each a trimmed, case-insensitive substring),
+/// different attributes are AND,
 /// an empty attribute selection is no constraint, and missing/whitespace-only
 /// values count as "未设置" only when that choice is explicitly selected.
 @Suite("M12 Host Attribute Filter")
@@ -100,7 +100,7 @@ struct HostAttributeFilterTests {
     func substringSemantics() {
         var filter = HostAttributeFilter()
         filter.toggle(.role, value: "数据")
-        #expect(filter.matches(sampleHosts[0]), "选中「数据」应命中「数据库」，同 Tauri includes")
+        #expect(filter.matches(sampleHosts[0]), "选中「数据」应命中「数据库」，子串包含即匹配")
         #expect(!filter.matches(sampleHosts[2]))
         // Leading/trailing spaces in a typed value are trimmed.
         filter = HostAttributeFilter()

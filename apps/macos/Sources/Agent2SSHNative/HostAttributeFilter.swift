@@ -21,20 +21,19 @@ enum HostAttribute: String, CaseIterable, Identifiable, Hashable, Sendable {
 
 /// The sidebar's temporary attribute filter: env, role, owner and tags.
 ///
-/// Semantics follow the Tauri host list's filters and keep them explicit:
+/// Semantics are explicit:
 ///
 /// - Each attribute is independent and the four are combined with AND: a host
 ///   must satisfy every attribute that has a selection.
 /// - Inside one attribute, multiple selected values are OR. A value matches
-///   case-insensitively as a substring of the host's value (trimmed), the same
-///   way `matchesFilter` / `matchesTag` in `HostList.tsx` work.
+///   case-insensitively as a substring of the host's value (trimmed).
 /// - An empty selection for an attribute is no constraint at all, including
 ///   hosts whose attribute is missing.
 /// - Missing, nil and whitespace-only values count as "未设置". When a
 ///   non-empty value is selected, an unset host does not match; the explicit
 ///   `未设置` choice turns that on. For tags, a host with at least one
 ///   non-empty tag is not unset, and any selected tag value matches any of its
-///   tags (OR, like `matchesTag`).
+///   tags (OR).
 ///
 /// This is an in-memory value: nothing here is persisted, which is what keeps
 /// temporary filtering separate from the persisted display-field preference.
@@ -69,8 +68,8 @@ struct HostAttributeFilter: Equatable, Sendable {
         HostAttribute.allCases.filter { !self[$0].isEmpty }.count
     }
 
-    /// Trim the value like the Tauri filters do; a blank value is never a
-    /// selectable option and never constrains a host.
+    /// Trim the value; a blank value is never a selectable option and never
+    /// constrains a host.
     static func cleaned(_ value: String?) -> String {
         (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -347,8 +346,8 @@ struct HostDisplayPreferences: Equatable, Codable, Sendable {
     }
 
     /// The non-empty values a row would show, in attribute order.
-    /// Missing or whitespace-only attributes are omitted, like the Tauri
-    /// details column which renders nothing for an empty field.
+    /// Missing or whitespace-only attributes are omitted: an empty field
+    /// renders nothing.
     func displayRows(for host: Host) -> [HostAttributeDisplayRow] {
         var rows: [HostAttributeDisplayRow] = []
         for attribute in HostAttribute.allCases where shows(attribute) {

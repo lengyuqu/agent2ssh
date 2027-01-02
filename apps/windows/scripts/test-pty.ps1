@@ -176,7 +176,6 @@ default_tag_per_minute = 120
             throw 'Shared daemon stopped when the tabs window closed'
         }
     } elseif ($Lifecycle) {
-        '{"closeWindowAction":"quit_application"}' | Set-Content "$test/app_preferences.json"
         @'
 default_source_max_sessions = 2
 default_source_per_minute = 120

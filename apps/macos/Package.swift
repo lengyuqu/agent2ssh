@@ -12,7 +12,7 @@ let package = Package(
     dependencies: [
         // YAML is the client-side editing format for playbooks (PM14). The daemon
         // only ever receives JSON, so this dependency stays inside the macOS
-        // package: no Rust, Tauri or Windows code sees it. Yams is MIT-licensed
+        // package: no Rust or Windows code sees it. Yams is MIT-licensed
         // and pinned by Package.resolved.
         .package(url: "https://github.com/jpsim/Yams.git", exact: "5.4.0")
     ],

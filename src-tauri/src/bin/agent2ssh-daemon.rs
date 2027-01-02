@@ -11368,7 +11368,6 @@ mod tests {
     #[test]
     fn cors_origin_allowlist_is_loopback_only() {
         use super::is_trusted_cors_origin as ok;
-        assert!(ok("http://localhost:1420"));
         assert!(ok("http://localhost:8000"));
         assert!(ok("http://127.0.0.1:7722"));
         assert!(ok("https://127.0.0.1:8443"));

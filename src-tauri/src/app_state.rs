@@ -224,14 +224,12 @@ pub enum ResourceKind {
     Transfer,
 }
 
-/// Who owns a resource — a headless connection or a one-shot CLI call.
+/// Who owns a resource — a headless connection (daemon CLI / MCP).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceOwner {
     /// Headless connection (daemon CLI / MCP).
     Headless(Uuid),
-    /// No specific owner (CLI one-shot).
-    Anonymous,
 }
 
 /// Lifecycle phase of a resource.
