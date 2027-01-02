@@ -44,7 +44,7 @@ codesign --verify --deep --strict "$A2S_CHECK_DIR/Agent2SSH Native.app"
 
 ## 正式发行输入
 
-- 发布者管理的 HTTPS `native-update.json` 地址。原生 ZIP 和清单位于同一目录。不会复用 Tauri 的更新清单。
+- 发布者管理的 HTTPS `native-update.json` 地址。原生 ZIP 和清单位于同一目录。
 - 与已发布原生客户端内置公钥匹配的 Ed25519 私钥。公钥文件包含一行 base64，私钥文件由发布者单独提供，属主可读且不能被其他用户读取。工具核对配对关系，不输出私钥。首次配置可由发布者用 `NativeUpdateFeed key <new-private-file>` 生成一对，保存其输出的公钥。请勿在日常测试、临时夹具或单次更新中替换生产密钥。
 - Apple Developer Team ID、已安装的 Developer ID Application 证书指纹和已配置的 notarytool Keychain profile。身份须为证书的 40 位十六进制指纹。使用其他 Keychain 时通过 `--keychain` 明确指定。预检核对本机签名身份、Xcode 的 notarytool 和 stapler。Apple 在提交时验证公证 profile。[Apple 的 Developer ID 指南](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) · [公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 - 大于已发行构建的正整数构建号、上一发行构建号和 UTF-8 发布说明。首次正式发行的上一构建号填 0。工具从干净的 Git 工作树构建，保留源码版本与对应侧车版本。
