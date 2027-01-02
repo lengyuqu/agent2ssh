@@ -11,6 +11,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ### Changed
 
 - **The `desktop` execution source label is removed.** No client claims it after the Tauri app was removed; native clients report `native`. The execution gate now pauses every source with no exemption, `ai_allowed: false` hosts admit only `cli`, `ManagedSource::Desktop` is removed, terminal credential-use audit entries use `native`, and the Windows pause explanation no longer promises a desktop exemption.
+- **Tauri-era compatibility surfaces are removed.** The unused `daemon.owner` marker is no longer written, read, or documented (stops no longer clean it). `app_preferences.json` and the `preference` object kind (`closeWindowAction`: `minimize_to_tray` / `quit_application`) are removed from the V1 syncable list and the WebDAV V2 catalog, default scope and projection; the catalog no longer reports `unsupported_preference`. Rust and macOS telemetry read and write only `native-telemetry.toml`; a legacy `telemetry.toml` is ignored and left untouched.
 
 ### Removed
 

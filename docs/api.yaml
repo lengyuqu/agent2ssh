@@ -199,7 +199,7 @@ components:
         clear_sync_password: { type: boolean, default: false }
     WebDavDatasetObjectKind:
       type: string
-      enum: [connection, group, proxy, managed_key, credential, profile, memory, snippet, playbook, preference, behavior_setting]
+      enum: [connection, group, proxy, managed_key, credential, profile, memory, snippet, playbook, behavior_setting]
     WebDavDatasetObjectRef:
       type: object
       additionalProperties: false

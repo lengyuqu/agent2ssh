@@ -13,7 +13,6 @@ Agent2SSH 的所有配置和数据文件存储在 `~/.agent2ssh/` 目录下。�
   daemon.pid       # 守护进程 PID（自动管理）
   daemon.instance.json # daemon 实例记录（Windows / macOS，自动管理，见 daemon.pid 一节）
   daemon.config-id # 配置目录持久标识（自动生成，不是凭据）
-  daemon.owner     # 旧版桌面应用启动 daemon 时的所有权记录（遗留，停止路径按 PID 与启动时间清理）
   audit.jsonl      # 执行审计日志（自动追加）
   app.log          # 结构化诊断日志（JSONL，自动轮转，写前脱敏）
   daemon.log       # daemon 的 stdout/stderr（原样落盘，不脱敏，仅在 spawn 新进程时按大小轮转）
@@ -526,11 +525,9 @@ macOS 的普通 PID 发现、状态诊断和显式兼容停止也使用有界、
 
 macOS daemon PID 操作共用 `.daemon-pid.lock`：它须是当前用户拥有的单链接普通文件，权限为 `0600`（或仍允许本进程读写的更严格权限），且不能有 ACL 允许项；符号链接、硬链接、非私有权限、错误所有者和等待期间观察到的路径替换都会拒绝，锁被持有时最多等待约两秒。旧环境若已有不符合条件的锁文件，先检查其类型、所有者和用途，再由操作者处理；程序不会跟随链接或自动修改其目标权限。该锁只能协调遵守它的程序，不能排除旧版本或不配合进程在检查后替换路径。
 
-桌面 ownership 提示文件 `daemon.owner` 也不是身份凭据。macOS 更新它时拒绝符号链接、硬链接、其他用户拥有、可由其他用户写入、ACL 允许项及损坏内容，并使用同目录临时文件更新；旧版有效的 `0644` 普通文件可更新为 `0600`。如果该文件损坏或不安全，应用会在诊断日志中记录所有权写入失败，并保留文件供检查；该写入操作本身不停止或强杀 daemon。忽略锁的旧程序仍可能在最后检查之后竞争替换。
-
 完整 IPC 崩溃残留需先由操作者检查进程和实例记录，再运行 `agent2ssh daemon clear-stale --expect-pid <PID> --expect-instance <实例ID>`。仅当记录一致、PID 确认不存在且 socket 的非阻塞连接明确返回拒绝时才移除匹配的三项；没有实例记录、记录损坏或其他不完整状态须带外检查。PID 复用、旧版不遵守锁、继承的描述符及非可靠文件系统不在此恢复操作的保证内。普通客户端仍不能证明 macOS 的连接与稳定进程对象绑定，因此不会通过 IPC 发送令牌或发起停止；服务端的 hello/授权/停止状态机供后续完成绑定的平台使用，同用户恶意进程不在协议威胁模型内。
 
-恢复时，先独立核实本机进程与端点，由操作者决定是否带外停止；确认目标 PID 已不存在后，可执行 `agent2ssh daemon clear-stale --expect-pid <PID>`。没有 IPC 记录时，该命令仅在锁内重读的文件与读取前原始内容一致且 OS 明确返回 PID 不存在时删除 PID 记录，不发送信号，也不删除 `daemon.owner`；文件损坏、非普通文件、PID 不同、权限不足或进程存活时拒绝。旧版不遵守锁，外部替换仍有竞态，PID 空闲不是原实例退出的身份证明。默认启动、直接启动 daemon 和令牌轮换均不会自动删除或替换已有 PID 文件；直接启动时以独占创建 PID 文件，已有路径（包括悬空符号链接）不会被截断或跟随创建目标。下面的旧停止/重试细节适用于非 macOS 和显式兼容路线，不应视为 macOS 默认保证。
+恢复时，先独立核实本机进程与端点，由操作者决定是否带外停止；确认目标 PID 已不存在后，可执行 `agent2ssh daemon clear-stale --expect-pid <PID>`。没有 IPC 记录时，该命令仅在锁内重读的文件与读取前原始内容一致且 OS 明确返回 PID 不存在时删除 PID 记录，不发送信号；文件损坏、非普通文件、PID 不同、权限不足或进程存活时拒绝。旧版不遵守锁，外部替换仍有竞态，PID 空闲不是原实例退出的身份证明。默认启动、直接启动 daemon 和令牌轮换均不会自动删除或替换已有 PID 文件；直接启动时以独占创建 PID 文件，已有路径（包括悬空符号链接）不会被截断或跟随创建目标。下面的旧停止/重试细节适用于非 macOS 和显式兼容路线，不应视为 macOS 默认保证。
 
 - 守护进程启动时自动写入
 - 守护进程正常退出时自动删除
@@ -541,13 +538,9 @@ macOS daemon PID 操作共用 `.daemon-pid.lock`：它须是当前用户拥有�
 - 进程仍存在但身份不明，或守护进程存活但健康检查失败时，启动和停止会拒绝猜测并保留 PID 文件；非 macOS 的旧停止路径要求健康响应 PID 匹配、健康响应里的 `config_dir` 与本进程的配置目录一致，并使用当前配置的管理员 token 成功请求 `/shutdown`，先检查进程和监听地址后再处理。重命名的 daemon 可以通过匹配 PID 且接受当前 token 的健康响应显示为运行中，但不会仅凭该响应向其发送进程信号
 - `/shutdown` 接受一个可选的 `expect_pid`：调用方在认证通过后声明"我要停的是这个进程"，daemon 核对后不符就回 409 并继续运行。停止路径总是带上它，所以在健康检查和发请求之间监听者被换成另一个用同一 token 的 daemon（重启、重生成）时，停止会失败而不会落到新进程上。旧版本 daemon 不认识该字段、会照旧关闭自己；它的 200 与新版 daemon 核对通过后的 200 在客户端看来完全一样（都是 `{"ok":true}`），**带 `expect_pid` 的那一类 200 都会落进同一条 warn**（不带 body 的 `request_graceful_shutdown` 走另一支，不记 warn），所以这条 warn 只说明"这次停止没有拿到检查回执"，不能反推 daemon 版本——而 daemon 侧也帮不上忙：它只在 409 时写日志，核对通过不留痕，所以"日志里没有核对记录"什么也证明不了；显式传 `expect_pid: null` 会得到 400，想不检查就别带这个字段。健康响应里没有 `config_dir` 的旧 daemon 会被判为无法识别并拒绝停止，`daemon restart` 走的是同一条停止路径、同样会被拒，所以要带外停掉它：Unix 用 `kill <pid>`（SIGTERM 会走正常清理并删掉 PID 文件），Windows 没有 SIGTERM 处理路径、只能 `taskkill /PID <pid> /F`（跳过整个 drain，PID 文件会留在磁盘上），之后 `agent2ssh daemon start` 会把指向已死进程的 PID 文件当作 stale 清掉；若它反过来报「daemon PID N is live or cannot be verified」，说明那个 PID 已被别的进程复用，按上一段的办法核对后再处理。同一个带外出口也适用于另一种「无法识别」：**可执行名不在白名单**里的 daemon（重命名过或复制到别处的那一份）。这类 daemon 的 `daemon status` 会照常说 running、`daemon start` 说 already running、`agent2ssh doctor` 的 `daemon health` 一项也报 `pass`，只有 `daemon stop` 与 `daemon restart` 以 `cannot be safely identified` 拒绝——因为状态判据（`daemon_matches_config`）不看可执行名，而停止路径的第一步（`daemon_process_start_time`）看。把二进制改回 `agent2ssh-daemon` 再停，或按上一句带外 kill。`agent2ssh daemon rotate-token` 拒绝的情况不同：它比的是 `daemon_pid_state(pid) != Stale`，只要那只 daemon 还活着且身份可核实就拒绝，理由是对的（换掉令牌等于切断正在用它的人），与可执行名无关。**另一种同形的「无法识别」是地址指向别处**：`AGENT2SSH_DAEMON_ADDR` 指向另一台主机时，`stop_daemon_process` 先用**本机**进程表核对 PID（`daemon_process_start_time`），再向**该变量解析出的地址**要 `/health`，两个观察必然一处命中一处不命中，于是落到 `health PID, config directory, or admin token did not match` 那一支——**这句文案里没有任何一个词提到「你的地址在别处」**，与「本机 PID 被复用」完全同形；`daemon status` 同理会报 `cannot be verified`，`daemon token rotate` 也会被拒（它有两道闸：`daemon_pid_state(pid) != Stale` 和 `daemon_health_pid().is_some()`，远端活着时后者恒为真，所以共用 token 在远端存活期间本地换不掉——这未必是缺陷，换掉正在用的 token 会切断那只 daemon，但用户在本地看到的理由只提 PID，看不出真正原因是地址）。要停远端 daemon，就在那台机器上用它自己的 CLI；或者把变量恢复成本机地址再操作。该检查只能收窄竞态，不能消除它：见 `docs/KNOWN-ISSUES.md` 的 K14
 - daemon 成功绑定地址后才写 PID；已有健康端点或其他进程占用端口时，启动不会报告新进程已就绪。新创建的子进程未在启动期限内通过已认证健康检查时，启动器会终止并回收该子进程；若无法终止则保留或记录其 PID 以便人工检查
-- 非 macOS 上，已接受受保护关闭请求的 daemon 如果在 8 秒宽限内没有退出，自动停止和重启会尝试强制终止，然后只等 2 秒；仍未退出就报错并保留 PID 文件。**Windows 上这次终止只作用于发送 `/shutdown` 之前按创建时间绑定的那个进程对象**：绑定失败（拒绝访问、已退出或 PID 已复用）时不回退到按 PID 重开，而是保留记录并报错；绑定本身只申请 `SYNCHRONIZE|QUERY_LIMITED_INFORMATION`，强杀时才另开 `PROCESS_TERMINATE` 并复核创建时间。创建时间比较的精度取决于实例记录：新版 daemon 的 `daemon.instance.json` 携带 100 ns 原始 ticks，绑定与复核都按 ticks；旧 daemon 无记录时仍按整秒（见上文「Windows 实例记录」）。这 2 秒只是**最后一段**：一次停止按顺序还包含身份探测（`/health` 500 毫秒）、关闭请求（2 秒）、8 秒宽限、2 秒强制终止等待，最坏约 **12.5 秒**。进程快照是单 PID 刷新、读 `daemon.token` 是一次文件读，两者都在毫秒级；但**地址解析不受任何超时约束**（`to_socket_addrs` 在 `connect_timeout` 之前跑了，而 `AGENT2SSH_DAEMON_ADDR` 允许写主机名），所以配了主机名时「一次 stop 最多多久」没有上界，只按 12.5 秒算也不行。**另有一段的等待与地址无关，同样没有上界**：`.daemon-pid.lock` 走的是阻塞式 `lock_exclusive()`，没有超时（`store.rs` 的 `lock_config_file`），而 daemon 自己启动时要拿它写 PID 文件、收尾时要拿它删 PID 文件（`bin/agent2ssh-daemon.rs` 的 `write_daemon_pid` / `remove_daemon_pid_file_if`），启动器在失败清理时、CLI 与桌面在停止返回后也各要拿一次。所以一个卡住的持有者（被 `SIGSTOP` 的进程、不保证 `flock` 语义的网络文件系统）能让 `daemon start` 在「子进程已决定放弃」之后仍卡在删除那一步，也能让 `daemon stop` 在宽限超时把 daemon 强杀之后，卡在收尾的两步上——先由 `stop_daemon_process` 尾部清 `daemon.owner`（`clear_daemon_owner_if`，同一把锁），返回后调用方再删 PID 文件，两步各拿一次锁——两种都没有输出、没有上限，前面 12.5 秒的分解对这一段不适用。失败也不止两种：除了「进程忽略了终止请求」（强制终止后仍是 `StillRunning`）与「它已无法被确认成这个配置的 daemon」（`UnverifiedIdentity`），还有第三种 `UncertainExit`——读不到进程状态，而这一种可以在**进入宽限分支之前**就返回，此时根本没有任何信号发出去。区分线索在 `app.log`（不是 `daemon.log`：后者是 daemon 自己的 stdout/stderr 重定向）：出现 `daemon did not exit after a guarded shutdown; leaving it running` 说明宽限内它确实还在跑；报 `UncertainExit` 而没有这一条，说明问题在可观测性——从头就判定不出它在不在。检查 `app.log`、监听地址和系统进程信息，确定进程确实属于该配置后，由操作者自行决定如何停止；确认进程已退出后再重试启动。不能仅凭进程名、匿名健康响应或共享 token 确认身份
+- 非 macOS 上，已接受受保护关闭请求的 daemon 如果在 8 秒宽限内没有退出，自动停止和重启会尝试强制终止，然后只等 2 秒；仍未退出就报错并保留 PID 文件。**Windows 上这次终止只作用于发送 `/shutdown` 之前按创建时间绑定的那个进程对象**：绑定失败（拒绝访问、已退出或 PID 已复用）时不回退到按 PID 重开，而是保留记录并报错；绑定本身只申请 `SYNCHRONIZE|QUERY_LIMITED_INFORMATION`，强杀时才另开 `PROCESS_TERMINATE` 并复核创建时间。创建时间比较的精度取决于实例记录：新版 daemon 的 `daemon.instance.json` 携带 100 ns 原始 ticks，绑定与复核都按 ticks；旧 daemon 无记录时仍按整秒（见上文「Windows 实例记录」）。这 2 秒只是**最后一段**：一次停止按顺序还包含身份探测（`/health` 500 毫秒）、关闭请求（2 秒）、8 秒宽限、2 秒强制终止等待，最坏约 **12.5 秒**。进程快照是单 PID 刷新、读 `daemon.token` 是一次文件读，两者都在毫秒级；但**地址解析不受任何超时约束**（`to_socket_addrs` 在 `connect_timeout` 之前跑了，而 `AGENT2SSH_DAEMON_ADDR` 允许写主机名），所以配了主机名时「一次 stop 最多多久」没有上界，只按 12.5 秒算也不行。**另有一段的等待与地址无关，同样没有上界**：`.daemon-pid.lock` 走的是阻塞式 `lock_exclusive()`，没有超时（`store.rs` 的 `lock_config_file`），而 daemon 自己启动时要拿它写 PID 文件、收尾时要拿它删 PID 文件（`bin/agent2ssh-daemon.rs` 的 `write_daemon_pid` / `remove_daemon_pid_file_if`），启动器在失败清理时、CLI 与桌面在停止返回后也各要拿一次。所以一个卡住的持有者（被 `SIGSTOP` 的进程、不保证 `flock` 语义的网络文件系统）能让 `daemon start` 在「子进程已决定放弃」之后仍卡在删除那一步，也能让 `daemon stop` 在宽限超时把 daemon 强杀之后，卡在收尾删除 PID 文件的那一步——`stop_daemon_process` 返回后调用方还要拿同一把锁删 PID 文件——这种等待没有输出、没有上限，前面 12.5 秒的分解对这一段不适用。失败也不止两种：除了「进程忽略了终止请求」（强制终止后仍是 `StillRunning`）与「它已无法被确认成这个配置的 daemon」（`UnverifiedIdentity`），还有第三种 `UncertainExit`——读不到进程状态，而这一种可以在**进入宽限分支之前**就返回，此时根本没有任何信号发出去。区分线索在 `app.log`（不是 `daemon.log`：后者是 daemon 自己的 stdout/stderr 重定向）：出现 `daemon did not exit after a guarded shutdown; leaving it running` 说明宽限内它确实还在跑；报 `UncertainExit` 而没有这一条，说明问题在可观测性——从头就判定不出它在不在。检查 `app.log`、监听地址和系统进程信息，确定进程确实属于该配置后，由操作者自行决定如何停止；确认进程已退出后再重试启动。不能仅凭进程名、匿名健康响应或共享 token 确认身份
 
 ---
-
-## daemon.owner
-
-由旧版桌面应用（Tauri，0.7.8 后已移除）在启动 daemon 时写入的提示文件，格式为 `{"pid":12345,"start_time":1761800000}`。`start_time` 用于防止 PID 被回收后误认：只有 PID 与进程启动时间都对得上的记录才算数。现行原生客户端和 CLI 不再写入该文件；停止路径仍会在 PID 与启动时间匹配时清理它（`clear_daemon_owner_if`），写入与清理使用 `.daemon-pid.lock` 协调。`agent2ssh daemon stop` 是明确的停止指令，不受该文件限制，是否可停只取决于 `daemon.pid` 与身份核对。
 
 ## policy.toml / policy.json
 
@@ -1457,7 +1450,6 @@ tar -czf agent2ssh-config.tar.gz \
   ~/.agent2ssh/execution_limits.toml \
   ~/.agent2ssh/anomaly.toml \
   ~/.agent2ssh/environments.toml \
-  ~/.agent2ssh/app_preferences.json \
   ~/.agent2ssh/daemon_tokens.toml \
   ~/.agent2ssh/webhook.toml \
   ~/.agent2ssh/keys/
@@ -1473,7 +1465,7 @@ tar -czf agent2ssh-config.tar.gz \
 `.toml`，不存在才用 `.json`），所以上面只列了前者：**只用 `policy.json` 的机器要把它补进 tar 命令**，
 否则策略文件根本不会被带走，而使用者会以为备过——恢复后策略为空，等于静默放宽。同一目录下的
 `redact_rules.json`、`highlight_rules.json`、`copy_redact_rules.json`（你编辑过的脱敏/高亮/复制规则）、
-`ssh_algos.json`、`telemetry.toml`、`snippets.json` 也都是配置，只是**只在对应功能
+`ssh_algos.json`、`native-telemetry.toml`、`snippets.json` 也都是配置，只是**只在对应功能
 用过之后才存在**，所以没有放进上面那条命令；改过就先确认文件在，再加进去。
 
 ### 迁移到新机器

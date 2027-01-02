@@ -20,7 +20,6 @@
 | `memory` | 现有 `entry_id`，归属连接及 epoch，保留内容修订及父关系。每个连接有独立带版本的顺序关系。 | 正文、分类、标签、固定、归档、顺序和全部修订。 | 归档是新修订，恢复亦然。绑定失效后暂存历史，只有明确删除才发布墓碑。 |
 | `snippet` | UUID 映射局部名称，按已确认映射跟随重命名。 | 文本、说明、收藏、参数。 | 删除明确的片段 ID；保存、导入阶段仅写定义。 |
 | `playbook` | UUID 映射源定义，以本地名称定位，字段差异逐对象处理。 | 剧本文本、参数、顺序；风险覆盖另走行为设置。 | 删除明确的剧本 ID；定义和执行记录有独立边界。 |
-| `preference` | 每个已知逻辑字段一项，UUID 映射设置槽。 | 仅使用下文白名单，经平台支持才投影。 | 明确重置到受支持的本地默认；未知字段和平台私有设置原样留本机。 |
 | `behavior_setting` | UUID 映射设置槽或策略行；类型及作用域为有效键。可定位的字面连接引用用稳定 ID。 | 计划分项显示，人工确认后才应用。 | 删除或重置也要确认，避免使旧文件回退路径生效或无意扩大范围。 |
 
 ## 连接、组和路由
@@ -89,7 +88,6 @@
 | `execution_limits.toml` | `execution_limits` 型。`enabled/window_secs`、`default_{source,host,tag}_per_minute`、`default_{source,host,tag}_max_sessions`，以及 `{source,host,tag}` 各选择器下的 `per_minute/max_sessions`。有效映射和确认后投影，计数器及会话是设备运行态。 |
 | `anomaly.toml` | `anomaly` 型。`enabled/window_secs/source_burst_threshold/sensitive_threshold/sensitive_patterns/after_hours_start/after_hours_end/after_hours_risks/diagnostic_error_threshold/diagnostic_cooldown_secs`。当地时区与检测记录留设备，生效前核对行为。 |
 | `webhook.toml` | `webhook` 型只允许经确认迁移 `events` 及配置需求状态。现有 `url` 可在用户信息、路径或查询串带令牌，和 `secret` 一起留当地。保持目标端配置；新增激活需当地端点及用户显式确认。旧 V1 含此原文件，导入器只提取允许字段。 |
-| `app_preferences.json` | 唯一 G0 已知字段 `closeWindowAction`（`minimize_to_tray` / `quit_application`），`preference` 白名单只包含该项。在显式支持该设置的投影上适用，默认最小化。Mac/WinUI 若无对应实现，保留当地行为并报告待适配。未映射的窗口坐标、设备路径、终端环境、系统集成及原生偏好继续留本机。 |
 | `known_hosts.json` | 旧 CLI marker 容忍/跳过，现行桌面归档拒收。当地 SSH 信任独立维护。 |
 | `secrets.enc` | 旧 CLI marker 容忍/跳过，现行桌面归档拒收。原凭据库仅通过受信存储解析。 |
 | `snippets.json` | 旧 CLI marker 容忍/跳过，现行桌面归档拒收。WDV-06 从本地文件读取片段定义作为 V2 新范围；旧 marker 容忍的历史文件照旧跳过。 |
