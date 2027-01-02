@@ -2,13 +2,11 @@ import Darwin
 import Foundation
 import Observation
 
-/// Shares the core's filenames, opt-in and cross-process write lock. The native
-/// flag avoids enabling the free-form panic collector in old sidecars.
+/// Shares the core's filenames, opt-in and cross-process write lock.
 struct LocalTelemetryStore: Sendable {
     static let byteLimit = 2 * 1024 * 1024
     let directory: URL
     let byteLimit: Int
-    private var legacyConfig: URL { directory.appending(path: "telemetry.toml") }
     private var config: URL { directory.appending(path: "native-telemetry.toml") }
     var log: URL { directory.appending(path: "telemetry.jsonl") }
 
@@ -60,38 +58,27 @@ struct LocalTelemetryStore: Sendable {
     }
 
     func enabled() -> Bool {
-        switch DiagnosticTail.read(config, maxBytes: 4096) {
-        case .missing:
-            if case let .content(text, _, truncated) = DiagnosticTail.read(legacyConfig, maxBytes: 4096),
-               !truncated {
-                return Self.enabledValue(in: text, legacy: true)
-            }
-            return false
-        case let .content(text, _, truncated):
-            return !truncated && Self.enabledValue(in: text, legacy: false)
-        case .failure, .unavailable:
+        guard case let .content(text, _, truncated) = DiagnosticTail.read(config, maxBytes: 4096) else {
             return false
         }
+        return !truncated && Self.enabledValue(in: text)
     }
 
-    /// Values written by either settings surface are standard TOML booleans.
-    /// Unknown legacy sections remain untouched. An ambiguous multiline value
-    /// fails closed in this read-only legacy fallback.
-    private static func enabledValue(in text: String, legacy: Bool) -> Bool {
+    /// Values written by the settings surface are standard TOML booleans.
+    /// Unknown fields fail closed.
+    private static func enabledValue(in text: String) -> Bool {
         var value: Bool?
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
                 .trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
-            if legacy, line.hasPrefix("[") { break }
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2 else { return false }
             if ["enabled", "'enabled'", "\"enabled\""].contains(parts[0]) {
                 guard value == nil, ["true", "false"].contains(parts[1]) else { return false }
                 value = parts[1] == "true"
-            } else if !legacy || parts[1].hasPrefix("[") || parts[1].hasPrefix("{")
-                        || parts[1].hasPrefix("\"\"\"") || parts[1].hasPrefix("'''") {
+            } else {
                 return false
             }
         }

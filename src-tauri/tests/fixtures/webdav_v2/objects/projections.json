@@ -206,27 +206,6 @@
       }
     },
     {
-      "id": "close-action-and-unmapped-preference",
-      "kind": "preference",
-      "input": {
-        "fields": {
-          "closeWindowAction": "quit_application",
-          "windowX": 910
-        },
-        "targetSupportsCloseWindowAction": false
-      },
-      "expected": {
-        "classification": "keep_target",
-        "portableFields": [
-          "closeWindowAction"
-        ],
-        "locallyPreservedFields": [
-          "windowX"
-        ],
-        "projectedFields": []
-      }
-    },
-    {
       "id": "webhook-from-legacy-file",
       "kind": "behavior_setting",
       "input": {

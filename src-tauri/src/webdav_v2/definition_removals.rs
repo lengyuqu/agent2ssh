@@ -263,7 +263,6 @@ mod tests {
         webdav_v2::{
             catalog::{capture, CaptureOptions, CatalogCandidate, CatalogState},
             merge::{self, MergeBaseline, MergeInput, Publication},
-            settings::PreferenceSupport,
         },
     };
     use std::collections::BTreeMap;
@@ -282,7 +281,6 @@ mod tests {
                 dataset_id: replica.dataset,
                 credential_generation: 0,
                 observed_at: Utc::now(),
-                preference_support: PreferenceSupport::CloseWindowAction,
             },
             &replica.catalog,
         )

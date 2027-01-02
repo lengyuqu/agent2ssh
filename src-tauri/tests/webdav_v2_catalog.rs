@@ -5,7 +5,6 @@ use agent2ssh::webdav_v2::{
     },
     contract::*,
     identity::{associations, discover_associations, AssociationClass, ConfirmedAssociation},
-    settings::PreferenceSupport,
 };
 use chrono::{TimeDelta, Utc};
 use serde_json::{json, Value};
@@ -48,7 +47,6 @@ impl Fixture {
             dataset_id: self.dataset,
             credential_generation: 9,
             observed_at: Utc::now(),
-            preference_support: PreferenceSupport::CloseWindowAction,
         }
     }
 
@@ -327,17 +325,6 @@ fn g1_association_matrix_uses_full_route_and_ownership() {
 #[test]
 fn portable_settings_fixture_omits_webhook_and_platform_private_fields() {
     let f = Fixture::new();
-    let fixture: Value = serde_json::from_str(PROJECTIONS).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
-    let preference = cases
-        .iter()
-        .find(|case| case["kind"] == "preference")
-        .unwrap();
-    write(
-        f.dir.path(),
-        "app_preferences.json",
-        preference["input"]["fields"].clone(),
-    );
     fs::write(f.dir.path().join("webhook.toml"), "url = 'https://example.invalid/synthetic-url'\nsecret = 'synthetic-secret'\nevents = ['approval_required']\n").unwrap();
     fs::write(
         f.dir.path().join("policy.toml"),
@@ -350,38 +337,15 @@ fn portable_settings_fixture_omits_webhook_and_platform_private_fields() {
     )
     .unwrap();
     let snapshot = f.scan(None);
-    let row = object(&snapshot, ObjectKind::Preference, |_| true);
-    assert_eq!(
-        serde_json::to_value(&row.state).unwrap()["payload"]["fields"],
-        json!({"closeWindowAction":"quit_application"})
-    );
     let wire = serde_json::to_string(&snapshot.view.objects).unwrap();
-    for excluded in [
-        "synthetic-url",
-        "synthetic-secret",
-        "synthetic-unused",
-        "windowX",
-    ] {
-        assert!(!wire.contains(excluded));
+    for excluded in ["synthetic-url", "synthetic-secret", "synthetic-unused"] {
+        assert!(!wire.contains(excluded), "leaked {excluded}");
     }
     assert!(snapshot
         .preview
         .issues
         .iter()
         .any(|issue| issue.reason == CatalogIssueKind::NeedsBehaviorConfirmation));
-    let mut options = f.options(f.dir.path());
-    options.preference_support = PreferenceSupport::LocalOnly;
-    let local = capture(options, &snapshot.next_state).unwrap();
-    assert!(!local
-        .view
-        .objects
-        .iter()
-        .any(|row| row.object.kind == ObjectKind::Preference));
-    assert!(local
-        .preview
-        .issues
-        .iter()
-        .any(|issue| issue.reason == CatalogIssueKind::UnsupportedPreference));
 }
 
 fn run_cli(path: &Path, args: &[&str]) -> Value {

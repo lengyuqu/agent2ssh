@@ -1643,89 +1643,12 @@ fn start_daemon_background_in(
     })
 }
 
-// ── Ownership ───────────────────────────────────────────────────────────────
-//
-// The desktop app is not the only thing that starts the daemon: the CLI does, an
-// MCP client's setup does, and a person may simply have left one running. All of
-// them write the same `daemon.pid`, so the pid alone cannot say who started it —
-// and "quit the app" must not take down a daemon that agents outside the app are
-// in the middle of using. The desktop records the daemons *it* spawned here and
-// stops only those when it quits; stopping any daemon on request (the explicit
-// Stop button, `agent2ssh daemon stop`) is unaffected.
-
-const DAEMON_OWNER_FILE: &str = "daemon.owner";
-
-/// `pid` alone is not enough to name a process for long: the OS recycles them.
-/// The start time separates a marker left behind by an earlier daemon from a
-/// later process that gets the same pid, but only while the two start times
-/// differ. It is whole-second resolution (see [`observable_live_start_time`]),
-/// so a recycled pid that starts in the same second the marker recorded is
-/// indistinguishable from the process the marker named.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct OwnerMarker {
-    pid: u32,
-    start_time: u64,
-}
-
-fn daemon_owner_path() -> Result<PathBuf> {
-    Ok(config_dir()?.join(DAEMON_OWNER_FILE))
-}
-
+#[cfg(test)]
 fn process_start_time(pid: u32) -> Option<u64> {
     let pid = sysinfo::Pid::from_u32(pid);
     let mut system = new_process_system()?;
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     system.process(pid).map(|process| process.start_time())
-}
-
-/// Record that the calling process started the daemon with this `pid`.
-pub fn mark_daemon_owned(pid: u32) -> Result<()> {
-    let start_time =
-        process_start_time(pid).ok_or_else(|| anyhow!("process {pid} is not running"))?;
-    let _guard = daemon_pid_lock()?;
-    let marker = serde_json::to_vec(&OwnerMarker { pid, start_time })?;
-    #[cfg(target_os = "macos")]
-    {
-        crate::daemon_identity::macos::write_owner_marker(&config_dir_absolute()?, &marker)
-            .context("failed to record daemon ownership")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::fs::write(daemon_owner_path()?, marker).context("failed to record daemon ownership")
-    }
-}
-
-/// Whether the daemon with this `pid` is the one the desktop started.
-pub fn daemon_is_owned(pid: u32) -> bool {
-    let Ok(path) = daemon_owner_path() else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(marker) = serde_json::from_str::<OwnerMarker>(&raw) else {
-        return false;
-    };
-    marker.pid == pid && process_start_time(pid) == Some(marker.start_time)
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
-fn clear_daemon_owner_if(pid: u32, start_time: u64) -> Result<bool> {
-    let _guard = daemon_pid_lock()?;
-    let path = daemon_owner_path()?;
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).context("failed to read daemon owner marker"),
-    };
-    let Ok(marker) = serde_json::from_str::<OwnerMarker>(&raw) else {
-        return Ok(false);
-    };
-    if marker.pid != pid || marker.start_time != start_time {
-        return Ok(false);
-    }
-    std::fs::remove_file(path).context("failed to remove daemon owner marker")?;
-    Ok(true)
 }
 
 // ── Stopping ────────────────────────────────────────────────────────────────
@@ -2675,7 +2598,6 @@ pub fn stop_daemon_process_detailed(
             }
         }
     }
-    clear_daemon_owner_if(pid, start_time)?;
     Ok(DaemonStopOutcome::Http(receipt))
 }
 
@@ -3323,130 +3245,6 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(result, ProcessObservation::Running);
-    }
-
-    #[test]
-    fn a_marker_names_the_process_that_wrote_it() {
-        let _config = crate::store::TestConfigDir::new("daemon-owner");
-        let me = std::process::id();
-
-        assert!(!daemon_is_owned(me), "no marker yet");
-        mark_daemon_owned(me).expect("mark");
-        assert!(daemon_is_owned(me));
-        // Another pid is not covered by this marker.
-        assert!(!daemon_is_owned(me.wrapping_add(1)));
-        let start = process_start_time(me).unwrap();
-        assert!(!clear_daemon_owner_if(me, start.wrapping_add(1)).unwrap());
-        assert!(daemon_is_owned(me));
-
-        assert!(clear_daemon_owner_if(me, start).unwrap());
-        assert!(!daemon_is_owned(me));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn ownership_marker_never_overwrites_symlink_or_hardlink_targets() {
-        use std::os::unix::fs::symlink;
-        let _config = crate::store::TestConfigDir::new("daemon-owner-links");
-        let marker = daemon_owner_path().unwrap();
-        let target = marker.with_file_name("unrelated");
-        for hardlink in [false, true] {
-            std::fs::write(&target, b"synthetic-unrelated").unwrap();
-            if hardlink {
-                std::fs::hard_link(&target, &marker).unwrap();
-            } else {
-                symlink(&target, &marker).unwrap();
-            }
-            let error =
-                mark_daemon_owned(std::process::id()).expect_err("unsafe marker must be refused");
-            assert!(error.to_string().contains("ownership"), "{error:#}");
-            assert_eq!(std::fs::read(&target).unwrap(), b"synthetic-unrelated");
-            std::fs::remove_file(&marker).unwrap();
-        }
-        std::fs::remove_file(&target).unwrap();
-        symlink(&target, &marker).unwrap();
-        assert!(mark_daemon_owned(std::process::id()).is_err());
-        assert!(!target.exists(), "dangling link target must not be created");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn ownership_marker_updates_valid_legacy_file_and_preserves_corruption() {
-        use std::os::unix::fs::PermissionsExt;
-        let _config = crate::store::TestConfigDir::new("daemon-owner-update");
-        let marker = daemon_owner_path().unwrap();
-        let me = std::process::id();
-        let legacy = serde_json::to_vec(&OwnerMarker {
-            pid: me,
-            start_time: process_start_time(me).unwrap(),
-        })
-        .unwrap();
-        std::fs::write(&marker, legacy).unwrap();
-        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
-        mark_daemon_owned(me).unwrap();
-        assert!(daemon_is_owned(me));
-        assert_eq!(
-            std::fs::metadata(&marker).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        for invalid in [
-            b"synthetic-invalid".as_slice(),
-            br#"{"pid":1,"pid":2,"start_time":3}"#.as_slice(),
-            br#"{"pid":1,"start_time":3,"extra":true}"#.as_slice(),
-        ] {
-            std::fs::write(&marker, invalid).unwrap();
-            assert!(mark_daemon_owned(me).is_err());
-            assert_eq!(std::fs::read(&marker).unwrap(), invalid);
-        }
-        let valid = serde_json::to_vec(&OwnerMarker {
-            pid: me,
-            start_time: process_start_time(me).unwrap(),
-        })
-        .unwrap();
-        std::fs::write(&marker, &valid).unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow read"])
-            .arg(&marker)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert!(mark_daemon_owned(me).is_err());
-        assert_eq!(std::fs::read(&marker).unwrap(), valid);
-    }
-
-    #[test]
-    fn a_marker_does_not_survive_pid_reuse() {
-        let _config = crate::store::TestConfigDir::new("daemon-owner-reuse");
-        let me = std::process::id();
-        // The same pid with a start time that is not this process's: what a
-        // marker left by an earlier daemon looks like once the OS recycles its
-        // pid for something else. The reverse is not covered here and cannot be
-        // told apart by `daemon_is_owned`: a recycled pid whose start time lands
-        // in the same whole second as the recorded one matches the marker.
-        let stale = OwnerMarker {
-            pid: me,
-            start_time: process_start_time(me).unwrap().wrapping_add(10_000),
-        };
-        std::fs::write(
-            daemon_owner_path().unwrap(),
-            serde_json::to_string(&stale).unwrap(),
-        )
-        .unwrap();
-        assert!(!daemon_is_owned(me));
-    }
-
-    #[test]
-    fn a_corrupt_marker_means_not_owned() {
-        let _config = crate::store::TestConfigDir::new("daemon-owner-corrupt");
-        std::fs::write(daemon_owner_path().unwrap(), "not json").unwrap();
-        assert!(!daemon_is_owned(std::process::id()));
-    }
-
-    #[test]
-    fn marking_a_process_that_is_not_running_fails() {
-        let _config = crate::store::TestConfigDir::new("daemon-owner-missing");
-        // Far above any pid the OS hands out.
-        assert!(mark_daemon_owned(u32::MAX - 1).is_err());
     }
 
     #[test]

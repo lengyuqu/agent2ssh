@@ -5,7 +5,6 @@ use super::{
     catalog::{self, CaptureOptions, CatalogState},
     contract::{ConfigSpaceId, ContractError, DatasetId, ObjectKind, Scope},
     managed_keys::KeyDirectory,
-    settings::PreferenceSupport,
     transaction,
 };
 use crate::{
@@ -222,7 +221,6 @@ fn snapshot(
             dataset_id: dataset,
             credential_generation: 0,
             observed_at: Utc::now(),
-            preference_support: PreferenceSupport::CloseWindowAction,
         },
         &CatalogState::empty(space, dataset),
         &source,

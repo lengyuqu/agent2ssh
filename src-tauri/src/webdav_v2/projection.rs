@@ -278,7 +278,6 @@ fn slot(
             }
             (n, Some(epoch(item(rows, owner)?)?))
         }
-        ObjectKind::Preference => ("closeWindowAction".into(), None),
         ObjectKind::BehaviorSetting => {
             let RevisionState::Live {
                 payload: ObjectPayload::BehaviorSetting { setting, .. },
@@ -761,17 +760,6 @@ fn definitions(
             .map_err(|_| Bad)?;
         super::settings::playbooks(data.as_bytes())?;
         writes.replace("playbooks.toml", data.into_bytes())?;
-    }
-    if changed.contains(&ObjectKind::Preference) {
-        let mut current = read(root, "app_preferences.json", json!({}))?;
-        let action = records(ObjectKind::Preference)
-            .next()
-            .map(|r| text(r, "closeWindowAction"))
-            .transpose()?;
-        current["closeWindowAction"] = json!(action.unwrap_or_else(|| "minimize_to_tray".into()));
-        let data = encode(&current)?;
-        super::settings::preference(&data)?;
-        writes.replace("app_preferences.json", data)?;
     }
     Ok(())
 }

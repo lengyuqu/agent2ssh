@@ -130,7 +130,6 @@ pub enum ObjectKind {
     Memory,
     Snippet,
     Playbook,
-    Preference,
     BehaviorSetting,
 }
 
@@ -749,7 +748,6 @@ impl Default for Scope {
         use ObjectKind::*;
         Self(vec![
             Connection, Group, Proxy, ManagedKey, Credential, Profile, Memory, Snippet, Playbook,
-            Preference,
         ])
     }
 }

@@ -26,9 +26,9 @@ OTHER_HEAD = "/dataset-v2/other/head.a2ssh-v2"
 V2 = "/webdav/v2/"
 HOST = "shared"
 SCOPE = ["connection", "group", "proxy", "profile", "memory", "managed_key",
-         "credential", "snippet", "playbook", "preference"]
+         "credential", "snippet", "playbook"]
 BUSINESS = ("hosts.json", "secrets.enc", "host_context/profiles.json", "host_context/memory-v1.json",
-            "snippets.json", "playbooks.toml", "app_preferences.json", "approval_policies.toml",
+            "snippets.json", "playbooks.toml", "approval_policies.toml",
             "known_hosts.json")
 
 
@@ -235,8 +235,6 @@ class Matrix(unittest.TestCase):
         memory = self.memo(a, "Verified across independent vaults.")
         self.trust(a, HOST, expected=False)
         self.review_synthetic_routes(a)
-        preferences = b.directory / "app_preferences.json"
-        preferences.write_text('{"fixturePrivateSetting":"preserve-me"}', encoding="utf-8")
         self.apply(a, operation="join", verified=True)
         counts = self.head_counts()
         before = snapshot(b.directory, BUSINESS)

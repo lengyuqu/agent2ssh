@@ -69,8 +69,6 @@ class Regressions(Exchange):
         self.assertIn("proxy", events.get(timeout=5)["kinds"])
         a.call("/playbooks", {"name": "steps", "description": "fixture", "steps": ["echo example"]})
         self.assertEqual(events.get(timeout=5), {"kinds": ["playbook"]})
-        prefs = a.directory / "app_preferences.json"
-        prefs.write_text('{"fixturePrivateSetting":true}', encoding="utf-8")
         cli = self.helpers / ("agent2ssh.exe" if os.name == "nt" else "agent2ssh")
         key = subprocess.check_output([cli, "keys", "generate", "observer"],
                                       env=live.child_env(a.directory, a.port), text=True).strip()
@@ -80,8 +78,6 @@ class Regressions(Exchange):
         changed = events.get(timeout=5)["kinds"]
         self.assertIn("managed_key", changed)
         self.assertIn("connection", changed)
-        prefs.write_text('{"closeWindowAction":"quit_application"}', encoding="utf-8")
-        self.assertEqual(events.get(timeout=5), {"kinds": ["preference"]})
 
     def test_local_changes_after_unreadable_startup_snapshot(self):
         a = self.a

@@ -31,7 +31,6 @@ pub const SYNCABLE_FILES: &[&str] = &[
     "execution_limits.toml",
     "anomaly.toml",
     "webhook.toml",
-    "app_preferences.json",
 ];
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebDavSyncFile {

@@ -9,9 +9,7 @@ use super::{
     identity::stable_id,
     managed_keys::{KeyMappings, KeySnapshot},
     merge::MergeBaseline,
-    projection,
-    settings::PreferenceSupport,
-    state, transaction,
+    projection, state, transaction,
 };
 use crate::{secrets, store::host_privilege, store_commit};
 use chrono::Utc;
@@ -137,7 +135,6 @@ impl LocalStore {
                 dataset_id: dataset,
                 credential_generation,
                 observed_at: now,
-                preference_support: PreferenceSupport::CloseWindowAction,
             },
             &replica.catalog,
         )?;

@@ -15,7 +15,7 @@ from webdav import DAV, HOST, Sync
 from run import entry_target
 
 SCOPE = ["connection", "group", "proxy", "profile", "memory", "managed_key",
-         "credential", "snippet", "playbook", "preference"]
+         "credential", "snippet", "playbook"]
 HEAD = "dataset-v2/paired/head.a2ssh-v2"
 V2 = "/webdav/v2/"
 

@@ -29,25 +29,22 @@ struct LocalTelemetryTests {
         try store.record(.normalExit)
         #expect(try Data(contentsOf: store.log) == before)
         #expect(!reopened.enabled())
-        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "telemetry.toml").path))
     }
 
-    @Test func explicitNativeChoiceLeavesTheLegacyTauriSettingAndUnknownFieldsIntact() throws {
+    @Test func legacyTauriSettingIsIgnoredAndLeftUntouched() throws {
         let directory = try profile()
         defer { try? FileManager.default.removeItem(at: directory) }
         let legacy = directory.appending(path: "telemetry.toml")
         let old = Data("enabled = true # from Tauri\nunknown = 17\n[kept]\nname = 'fixture'\n".utf8)
         try old.write(to: legacy)
         let store = LocalTelemetryStore(directory: directory)
+        #expect(!store.enabled())
+        try store.setEnabled(true)
         #expect(store.enabled())
+        #expect(try Data(contentsOf: legacy) == old)
         try store.setEnabled(false)
         #expect(!store.enabled())
         #expect(try Data(contentsOf: legacy) == old)
-        try store.record(.runStarted)
-        #expect(!FileManager.default.fileExists(atPath: store.log.path))
-        try store.setEnabled(true)
-        #expect(try Data(contentsOf: legacy) == old)
-        #expect(store.enabled())
     }
 
     @Test func rotationIsBoundedAndHistoricRawDetailsAreNeverExported() throws {

@@ -11,25 +11,6 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreferenceSupport {
-    CloseWindowAction,
-    LocalOnly,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CloseWindowAction {
-    MinimizeToTray,
-    QuitApplication,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Preferences {
-    close_window_action: Option<CloseWindowAction>,
-}
-
 #[derive(Deserialize)]
 struct WebhookEvents {
     #[serde(default = "default_webhook_events")]
@@ -44,18 +25,6 @@ pub(super) struct Setting {
     pub name: &'static str,
     pub kind: BehaviorSettingKind,
     pub fields: Fields,
-}
-
-pub(super) fn preference(bytes: &[u8]) -> Result<Option<Fields>, ContractError> {
-    let preferences: Preferences =
-        serde_json::from_slice(bytes).map_err(|_| ContractError::InvalidPackage)?;
-    Ok(preferences.close_window_action.map(|action| {
-        let value = match action {
-            CloseWindowAction::MinimizeToTray => "minimize_to_tray",
-            CloseWindowAction::QuitApplication => "quit_application",
-        };
-        BTreeMap::from([("closeWindowAction".into(), json!(value))])
-    }))
 }
 
 fn decode_toml<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ContractError> {

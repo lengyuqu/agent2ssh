@@ -617,7 +617,7 @@ fn discovery_keys(row: &Revision) -> Vec<(ObjectKind, String)> {
         ));
     }
     if let Some(fields) = fields(row) {
-        for name in ["alias", "name", "publicKey", "closeWindowAction"] {
+        for name in ["alias", "name", "publicKey"] {
             if let Some(label) = fields.get(name).and_then(Value::as_str) {
                 keys.push((row.object.kind, format!("{name}/{label}")));
             }

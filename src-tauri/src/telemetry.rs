@@ -20,8 +20,7 @@ use std::io::Write;
 use crate::store::{config_dir, lock_config_file, restrict_file_to_owner};
 
 const TELEMETRY_FILE: &str = "telemetry.jsonl";
-const CONFIG_FILE: &str = "telemetry.toml";
-const NATIVE_CONFIG_FILE: &str = "native-telemetry.toml";
+const CONFIG_FILE: &str = "native-telemetry.toml";
 /// Cap the local telemetry log so it can't grow without bound.
 const MAX_TELEMETRY_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -50,26 +49,7 @@ pub fn load_telemetry_config() -> Result<TelemetryConfig> {
 pub fn save_telemetry_config(enabled: bool) -> Result<()> {
     crate::store::ensure_config_dir()?;
     let _guard = lock_config_file(".telemetry.lock")?;
-    let path = config_file_path()?;
-    let native = config_dir()?.join(NATIVE_CONFIG_FILE);
-    let has_native = std::fs::symlink_metadata(&native).is_ok();
-    let mut legacy: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_default(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(error) => return Err(error.into()),
-    };
-    legacy.insert("enabled".into(), toml::Value::Boolean(enabled));
-    // Keep both controls effective. Disable the effective preference first
-    // and enable it last if a native override already exists.
-    let explicit = format!("enabled = {enabled}\n");
-    if has_native && !enabled {
-        write_config(&native, &explicit)?;
-    }
-    write_config(&path, &toml::to_string_pretty(&legacy)?)?;
-    if has_native && enabled {
-        write_config(&native, &explicit)?;
-    }
-    Ok(())
+    write_config(&config_file_path()?, &format!("enabled = {enabled}\n"))
 }
 
 fn write_config(path: &std::path::Path, value: &str) -> Result<()> {
@@ -81,21 +61,18 @@ fn write_config(path: &std::path::Path, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// The native client leaves the legacy setting byte-for-byte intact. Older
-/// processes therefore retain the user's earlier choice.
 pub fn telemetry_enabled() -> bool {
-    if let Ok(path) = config_dir().map(|dir| dir.join(NATIVE_CONFIG_FILE)) {
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= 4096 => {
-                return std::fs::read_to_string(path).is_ok_and(|raw| {
-                    toml::from_str::<TelemetryConfig>(&raw).is_ok_and(|item| item.enabled)
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return false,
+    let Ok(path) = config_file_path() else {
+        return false;
+    };
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= 4096 => {
+            std::fs::read_to_string(path).is_ok_and(|raw| {
+                toml::from_str::<TelemetryConfig>(&raw).is_ok_and(|item| item.enabled)
+            })
         }
+        _ => false,
     }
-    load_telemetry_config().is_ok_and(|config| config.enabled)
 }
 
 /// Append a telemetry event when enabled; otherwise a no-op. Best-effort: a
@@ -187,34 +164,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn settings_between_native_and_tauri_preserve_legacy_fields_and_effective_consent() {
+    fn legacy_telemetry_settings_are_ignored_and_untouched() {
         let dir = tempfile::tempdir().unwrap();
         crate::store::set_test_config_dir(dir.path());
-        let legacy = dir.path().join(CONFIG_FILE);
-        let native = dir.path().join(NATIVE_CONFIG_FILE);
+        let legacy = dir.path().join("telemetry.toml");
+        let native = dir.path().join(CONFIG_FILE);
         let original_settings = "enabled = true\nother_field = 22\n[custom]\nmode = 'kept'\n";
         std::fs::write(&legacy, original_settings).unwrap();
-        assert!(telemetry_enabled());
-        std::fs::write(&native, "enabled = false\n").unwrap();
-        assert!(!telemetry_enabled());
-        record_panic("daemon");
-        let log = dir.path().join(TELEMETRY_FILE);
-        assert!(!log.exists());
-        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), original_settings);
+        assert!(
+            !telemetry_enabled(),
+            "legacy Tauri setting no longer opts in"
+        );
         save_telemetry_config(true).unwrap();
         assert!(telemetry_enabled());
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), original_settings);
+        assert_eq!(
+            std::fs::read_to_string(&native).unwrap(),
+            "enabled = true\n"
+        );
         record_panic("synthetic token and command");
+        let log = dir.path().join(TELEMETRY_FILE);
         let original = std::fs::read_to_string(&log).unwrap();
         let row: serde_json::Value = serde_json::from_str(original.trim()).unwrap();
         assert_eq!(row["data"], serde_json::json!({"component":"other"}));
         assert!(!original.contains("synthetic"));
-        let retained: toml::Table =
-            toml::from_str(&std::fs::read_to_string(&legacy).unwrap()).unwrap();
-        assert_eq!(retained["other_field"].as_integer(), Some(22));
-        assert_eq!(retained["custom"]["mode"].as_str(), Some("kept"));
         save_telemetry_config(false).unwrap();
         record_panic("daemon");
-        assert_eq!(std::fs::read_to_string(log).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), original);
         crate::store::clear_test_config_dir();
     }
 }

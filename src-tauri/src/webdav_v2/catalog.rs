@@ -4,7 +4,7 @@
 use super::{
     contract::*,
     identity::{dependencies, normalize_address, record, stable_id, Endpoint, Fields},
-    settings::{self, PreferenceSupport},
+    settings,
 };
 use chrono::{DateTime, Utc};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -38,7 +38,6 @@ pub(super) const FILES: &[&str] = &[
     "execution_limits.toml",
     "anomaly.toml",
     "webhook.toml",
-    "app_preferences.json",
 ];
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +253,6 @@ pub struct CaptureOptions<'a> {
     pub dataset_id: DatasetId,
     pub credential_generation: u64,
     pub observed_at: DateTime<Utc>,
-    pub preference_support: PreferenceSupport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -264,7 +262,6 @@ pub enum CatalogIssueKind {
     SuspendedContext,
     InvalidGroupReference,
     NeedsKeyAssociation,
-    UnsupportedPreference,
     NeedsBehaviorConfirmation,
     MissingSinceLastCapture,
     NeedsDefinitionReview,
@@ -1408,20 +1405,6 @@ fn read_definitions(
         if let Some(bytes) = sources.get(file) {
             let setting = settings::configuration_setting(file, bytes, hosts)?;
             catalog.setting(setting.name.into(), setting.kind, setting.fields, None)?;
-        }
-    }
-    if let Some(bytes) = sources.get("app_preferences.json") {
-        if let Some(fields) = settings::preference(bytes)? {
-            let name = "closeWindowAction";
-            match catalog.options.preference_support {
-                PreferenceSupport::CloseWindowAction => {
-                    catalog.record(ObjectKind::Preference, name.into(), fields)?;
-                }
-                PreferenceSupport::LocalOnly => {
-                    let object = catalog.object(ObjectKind::Preference, name, None, None);
-                    catalog.issue(object, CatalogIssueKind::UnsupportedPreference);
-                }
-            }
         }
     }
     Ok(())

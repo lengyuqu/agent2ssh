@@ -91,14 +91,14 @@ function Relay($service, [string]$operation, [hashtable]$extra = @{}) {
     Invoke-RestMethod -Uri "http://$($service.control)/$operation" -Method Post -NoProxy -TimeoutSec 5 -ContentType 'application/json' -Body $body
 }
 function Write-Marker($service, [string]$value) {
-    @{ fixture = $value } | ConvertTo-Json -Compress | Set-Content -LiteralPath $service.marker -Encoding utf8NoBOM
+    "fixture = `"$value`"" | Set-Content -LiteralPath $service.marker -Encoding utf8NoBOM
 }
 function Hash([string]$path) { (Get-FileHash -LiteralPath $path).Hash }
 function Fixture([string]$side) {
     $service = @{ config = [IO.Directory]::CreateDirectory((Join-Path $temp $side)).FullName
         address = "127.0.0.1:$(Port)"; relay = "127.0.0.1:$(Port)"; control = "127.0.0.1:$(Port)"
         host = "b9-$side-recording" }
-    $service.marker = Join-Path $service.config 'app_preferences.json'
+    $service.marker = Join-Path $service.config 'anomaly.toml'
     $service.recording = Join-Path $service.config "recordings/$recordingId.cast"
     $service.recordingConfig = Join-Path $service.config 'recording.json'
     $fixtures.Add($service)
@@ -276,7 +276,7 @@ function Current-Snapshot([string]$label) {
     Check ($rows[0].id -match '^sync-\d{8}T\d{6}Z-[0-9a-f]{8}$') 'Unexpected fixture snapshot ID.'
     $rows[0]
 }
-function Backup-File($row) { Join-Path $peer.config "backups/$($row.id)/app_preferences.json" }
+function Backup-File($row) { Join-Path $peer.config "backups/$($row.id)/anomaly.toml" }
 function Recording-Enabled($service) {
     (Get-Content -Raw -LiteralPath $service.recordingConfig | ConvertFrom-Json).enabled
 }

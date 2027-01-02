@@ -8,7 +8,6 @@ use super::{
     managed_keys::{KeyImportPlanner, KeyMappings, KeySnapshot},
     merge::{merge, Associations, MaterialSource, MergeBaseline, MergeInput, Publication},
     remote::{PublicationIntent, Remote},
-    settings::PreferenceSupport,
 };
 use crate::{
     secrets, store,
@@ -107,7 +106,6 @@ fn observe_source(secret: &str, passphrase: &str, dataset_id: DatasetId) -> Encr
         dataset_id,
         credential_generation: generation,
         observed_at: Utc::now(),
-        preference_support: PreferenceSupport::LocalOnly,
     };
     let mut captured = catalog::capture(options, &CatalogState::empty(space, dataset_id)).unwrap();
     let owner = captured

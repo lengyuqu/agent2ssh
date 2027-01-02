@@ -775,7 +775,6 @@ fn exiting_old_daemon_preserves_replacement_pid_in_the_same_config() {
     // protocol. A new daemon no longer overwrites an existing live PID.
     std::env::set_var(CONFIG_DIR_ENV, &old.dir);
     std::fs::write(old.pid_file(), replacement_pid.to_string()).unwrap();
-    agent2ssh::daemon_control::mark_daemon_owned(replacement_pid).expect("mark replacement owned");
     std::env::set_var(ADDR_ENV, old_addr);
     #[cfg(not(target_os = "macos"))]
     request_drain_for_test(old_pid).expect("stop old daemon");
@@ -802,10 +801,6 @@ fn exiting_old_daemon_preserves_replacement_pid_in_the_same_config() {
         replacement_pid.to_string()
     );
     assert!(replacement.child.try_wait().unwrap().is_none());
-    assert!(
-        agent2ssh::daemon_control::daemon_is_owned(replacement_pid),
-        "stopping the old daemon must preserve the replacement's owner marker"
-    );
 }
 
 #[test]
