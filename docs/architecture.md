@@ -187,7 +187,7 @@ The current control-plane layer is enforced at the daemon/audit boundary rather 
 
 | Capability | Config / entry point | Behaviour |
 |------------|----------------------|-----------|
-| Execution gate | `agent2ssh pause/resume/status`, `execution_gate.json` | Pauses non-desktop daemon mutation/execution paths and returns HTTP 423 for blocked sources |
+| Execution gate | `agent2ssh pause/resume/status`, `execution_gate.json` | Pauses all daemon mutation/execution paths and returns HTTP 423 for every source |
 | Execution limits | `execution_limits.toml` | Enforces per-source, per-host, and per-tag execution rate plus session concurrency limits; returns HTTP 429 on limit rejection |
 | Policy dry-run | `policy.toml` / `policy.json`, `agent2ssh policy validate/test` | Validates policy-as-code and predicts `allow` / `approve` / `block` decisions |
 | Anomaly detection | `anomaly.toml` | Detects source bursts, sensitive command patterns, and after-hours high-risk activity from audit windows |

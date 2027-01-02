@@ -1557,7 +1557,7 @@ components:
       type: object
       properties:
         host:       { type: string }
-        ai_allowed: { type: boolean, description: "false = AI/automation sources are refused (desktop and cli stay allowed)" }
+        ai_allowed: { type: boolean, description: "false = AI/automation sources are refused (cli stays allowed)" }
         risk_override: { $ref: "#/components/schemas/RiskLevel", nullable: true }
         low:    { $ref: "#/components/schemas/ApprovalMode" }
         medium: { $ref: "#/components/schemas/ApprovalMode" }
@@ -6600,7 +6600,7 @@ paths:
 
   /gate/pause:
     post:
-      summary: Pause non-desktop daemon execution
+      summary: Pause daemon execution
       requestBody:
         required: false
         content:

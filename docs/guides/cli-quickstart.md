@@ -727,7 +727,7 @@ Agent2SSH 支持通过 daemon CLI 命令进行执行控制管理：
 # 查看当前执行状态（gate 开关、执行限额、异常检测状态等）
 agent2ssh status
 
-# 暂停非 desktop 来源的 daemon mutation/execution 请求
+# 暂停 daemon 的 mutation/execution 请求（所有来源）
 agent2ssh pause
 
 # 恢复执行

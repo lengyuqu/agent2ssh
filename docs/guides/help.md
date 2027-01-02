@@ -47,7 +47,7 @@ macOS 与 Windows 原生客户端采用同一套工作台约定（详见 [原生
 
 ## 安全模型
 
-Agent2SSH 会在执行前对命令和变更操作做风险判定。高风险命令需要审批或显式 `--force` / `force: true`；被判定为 `blocked` 的命令不能绕过。execution gate 可在本机暂停非桌面来源的 daemon 执行入口。
+Agent2SSH 会在执行前对命令和变更操作做风险判定。高风险命令需要审批或显式 `--force` / `force: true`；被判定为 `blocked` 的命令不能绕过。execution gate 可在本机暂停 daemon 的执行入口（所有来源）。
 
 SSH 主机指纹不再要求人工确认。首次连接时会自动信任并写入 `~/.agent2ssh/known_hosts.json`；后续如果同一主机的指纹变化，连接会被阻止。
 

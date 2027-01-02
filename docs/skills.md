@@ -90,7 +90,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 49 | `ssh_forward_list` | List active SSH port forward tunnels. Each entry carries `durable`: `true` when the daemon owns it (it outlives this client), `false` when it lives in the MCP server's own process and ends with it. |
 | 50 | `ssh_forward_remove` | Stop and remove an SSH port forward by ID. |
 | 51 | `ssh_risk_check` | Check the risk level of a command using built-in rules plus user rules. Those user rules come from `policy.toml` (or `policy.json`) when either exists, and only otherwise from the legacy `risk_rules.toml`: a policy file present at all means `risk_rules.toml` is never read, so that is the file to edit when you have one. |
-| 52 | `ssh_gate_status` | Read the local daemon execution gate status. When paused, non-desktop daemon execution is rejected until resumed from CLI or desktop. |
+| 52 | `ssh_gate_status` | Read the local daemon execution gate status. When paused, daemon execution is rejected until resumed from CLI or desktop. |
 | 53 | `ssh_approval_list` | List all pending and recent approval requests (for high-risk command authorization). |
 | 54 | `ssh_approval_respond` | Approve or reject a pending approval request by ID. |
 | 55 | `ssh_playbook_list` | List all configured playbooks from `~/.agent2ssh/playbooks.toml`. |

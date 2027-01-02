@@ -8,6 +8,10 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ## [Unreleased]
 
+### Changed
+
+- **The `desktop` execution source label is removed.** No client claims it after the Tauri app was removed; native clients report `native`. The execution gate now pauses every source with no exemption, `ai_allowed: false` hosts admit only `cli`, `ManagedSource::Desktop` is removed, terminal credential-use audit entries use `native`, and the Windows pause explanation no longer promises a desktop exemption.
+
 ### Removed
 
 - **Tauri desktop application.** The React/Vite frontend (`src/`), the Tauri IPC layer (`src-tauri/src/tauri_commands.rs`, `src-tauri/src/main.rs`), the `tauri` Cargo feature with its plugins and `tauri-build`, the Tauri configuration, capabilities and generated schemas, the sidecar and updater manifests, and the npm toolchain are removed. The shared Rust core (`src-tauri/`), CLI, MCP server, daemon, browser console, and the macOS and Windows native clients are unchanged; `agent2ssh-app` is no longer built. The Cargo package is renamed `agent2ssh` and default features are empty. The built-in config templates moved to `src-tauri/src/config-templates.json`.

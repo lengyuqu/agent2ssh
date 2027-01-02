@@ -87,7 +87,7 @@ allowed hosts/tags 过滤。修改 gate、主机、策略、脱敏/高亮、算�
 | GET | `/recordings/:id` | 读取 asciicast v2 录制 |
 | DELETE | `/recordings/:id` | 删除录制并写审计；必须带 `?confirm=delete`，缺了回 400 |
 | GET | `/gate` | 查询全局执行 gate |
-| POST | `/gate/pause` | 暂停非桌面来源执行 |
+| POST | `/gate/pause` | 暂停 daemon 执行 |
 | POST | `/gate/resume` | 恢复执行 |
 | GET | `/audit` | 查询审计日志 |
 | GET | `/audit/export` | 导出审计日志（JSONL/CSV） |
@@ -376,7 +376,7 @@ curl -X POST -H "$AUTH" \
 
 ### Execution Gate
 
-全局 execution gate 可在紧急情况下暂停非 `desktop` 来源的 daemon mutation/execution 入口。`paused` 状态下，`/exec`、`/exec-multi`、`/exec/compare`、`/playbooks/run`、SFTP 操作、session open/write、forward add、connection connect、WebSocket exec、WebSocket terminal 和 `/daemons/localhost/exec` 会被拒绝；HTTP 入口返回 423，并写入 `blocked` audit。
+全局 execution gate 可在紧急情况下暂停所有来源的 daemon mutation/execution 入口（无来源豁免）。`paused` 状态下，`/exec`、`/exec-multi`、`/exec/compare`、`/playbooks/run`、SFTP 操作、session open/write、forward add、connection connect、WebSocket exec、WebSocket terminal 和 `/daemons/localhost/exec` 会被拒绝；HTTP 入口返回 423，并写入 `blocked` audit。
 
 查询状态：
 
@@ -398,7 +398,7 @@ curl -X POST -H "$AUTH" \
 ```bash
 curl -X POST -H "$AUTH" \
   -H "Content-Type: application/json" \
-  -d '{"source":"desktop","reason":"operator resumed"}' \
+  -d '{"source":"cli","reason":"operator resumed"}' \
   http://127.0.0.1:7722/gate/resume
 ```
 
@@ -1036,7 +1036,7 @@ curl -N -H "$AUTH" http://127.0.0.1:7722/events/stream
 | `approval_requested` / `approval_responded` | 审批请求和响应 |
 | `audit_rotated` | 审计日志轮转 |
 | `gate_changed` | execution gate 状态切换 |
-| `gate_rejected` | execution gate 拒绝了一次非桌面来源执行 |
+| `gate_rejected` | execution gate 拒绝了一次已暂停状态下的 daemon 执行请求 |
 | `limit_rejected` | execution limits 拒绝了一次执行或 session open |
 | `anomaly_detected` | audit 滑动窗口检测到异常行为，包含 `kind`、`severity` 和 `reason` |
 
