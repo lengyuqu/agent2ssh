@@ -3391,7 +3391,15 @@ pub async fn sftp_download_core_with_options(
                     .unwrap_or(destination);
                 let lock = sftp_path_lock(SftpPathKey::Local(lock_key));
                 let _guard = acquire_sftp_path_lock(&lock, timeout, Some(cancel))?;
-                download_sftp_file(&sftp, &remote_path, &local_for_task, resume, max_mb, cancel)
+                download_sftp_file(
+                    &sftp,
+                    &remote_path,
+                    &local_for_task,
+                    resume,
+                    max_mb,
+                    transfer_id.as_deref(),
+                    cancel,
+                )
             })
             .await
             .context("embedded SFTP download task failed")?
@@ -3455,26 +3463,28 @@ pub async fn sftp_download_core_with_options(
     .context("SFTP download result task failed")?
 }
 
-/// Download into a resumable staging file, preserving the final destination
-/// until the byte limit, prefix verification and remote close are confirmed.
+/// Download into a staging file, preserving the final destination until the
+/// byte limit, prefix verification, completeness and remote close are confirmed.
 fn download_sftp_file(
     sftp: &crate::transport::Sftp,
     remote_path: &str,
     local_path: &str,
     resume: bool,
     max_mb: u64,
+    transfer_id: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<u64> {
     let mut remote_file = sftp
         .open(Path::new(remote_path))
         .with_context(|| format!("failed to open remote file {remote_path}"))?;
     let remote_size = remote_file.stat().ok().and_then(|stat| stat.size);
-    let total = stage_download_from_reader(
+    let (part_path, total) = stage_download_from_reader(
         &mut remote_file,
         remote_size,
         local_path,
         resume,
         max_mb,
+        transfer_id,
         cancel,
     )?;
     remote_file.close()?;
@@ -3485,29 +3495,106 @@ fn download_sftp_file(
         )
         .into());
     }
-    let part_path = format!("{local_path}.part");
     std::fs::rename(&part_path, local_path).with_context(|| {
-        format!("failed to finalize download: rename {part_path} -> {local_path}")
+        format!(
+            "failed to finalize download: rename {} -> {local_path}",
+            part_path.display()
+        )
     })?;
     Ok(total)
 }
 
-/// Copy `remote_file` into `{local_path}.part` and return the staged length;
-/// publishing (rename) stays with the caller so tests can drive the staging
-/// against an in-memory source.
+/// Only an identifier-shaped transfer id may appear in a staging file name
+/// (rejects path separators and traversal strings).
+fn download_transfer_tag(transfer_id: Option<&str>) -> Option<String> {
+    let tag = transfer_id?.trim();
+    if tag.is_empty() || tag.len() > 64 {
+        return None;
+    }
+    tag.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        .then(|| tag.to_string())
+}
+
+fn download_staging_dir(local_path: &str) -> std::path::PathBuf {
+    Path::new(local_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// Staging file bound to one transfer id, next to the destination so the
+/// publish rename stays on the same filesystem. Named by `transfer_id`, never
+/// by `{local_path}.part`, which may belong to something else entirely.
+fn download_owned_part(local_path: &str, transfer_id: Option<&str>) -> Option<std::path::PathBuf> {
+    let tag = download_transfer_tag(transfer_id)?;
+    Some(download_staging_dir(local_path).join(format!(".a2s-dl-{tag}.part")))
+}
+
+fn staging_file_len(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// Create a staging file exclusively in the destination directory. Never
+/// truncates or adopts a pre-existing file.
+fn create_exclusive_download_part(
+    local_path: &str,
+    preferred: Option<&Path>,
+) -> Result<(std::path::PathBuf, std::fs::File)> {
+    let parent = download_staging_dir(local_path);
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(preferred) = preferred {
+        candidates.push(preferred.to_path_buf());
+    }
+    for _ in 0..16 {
+        candidates.push(parent.join(format!(".a2s-dl-{}.part", uuid::Uuid::new_v4())));
+    }
+    for candidate in candidates {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to create staging file {}", candidate.display())
+                })
+            }
+        }
+    }
+    Err(anyhow!(
+        "failed to create a unique staging file in {}",
+        parent.display()
+    ))
+}
+
+/// Stage `remote_file` into a fresh exclusive `.part` file next to `local_path`
+/// (or, on resume, a staging file owned by this `transfer_id`), returning the
+/// staging path and staged byte count. Publishing (rename) stays with the caller
+/// so tests can drive staging against an in-memory source.
 ///
-/// A resumed transfer appends to bytes this call did not write. It verifies
-/// that those bytes are an exact prefix of the source before appending; on a
-/// mismatch the existing files stay untouched and the download fails instead
-/// of publishing a spliced file.
+/// Two rules protect the existing files:
+/// - A resumed transfer only adopts a staging file bound to its own
+///   `transfer_id` (otherwise it falls back to the final destination file) and
+///   verifies its bytes equal the source prefix before appending.
+/// - For a source with a known size, the staged length must equal the initial
+///   size: an early EOF or source change refuses to publish.
 fn stage_download_from_reader<R: std::io::Read + std::io::Seek>(
     remote_file: &mut R,
     remote_size: Option<u64>,
     local_path: &str,
     resume: bool,
     max_mb: u64,
+    transfer_id: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<u64> {
+) -> Result<(std::path::PathBuf, u64)> {
     use std::io::SeekFrom;
     let cap = max_mb.saturating_mul(1024 * 1024);
     if let Some(size) = remote_size {
@@ -3518,13 +3605,20 @@ fn stage_download_from_reader<R: std::io::Read + std::io::Seek>(
             ));
         }
     }
-    // Finding 5: atomic download via .part temp file.
-    // Write to {local_path}.part, then rename to final path on success.
-    // For resume: check .part file first (previous incomplete download),
-    // fall back to the final path (backward compat with pre-.part downloads).
-    let part_path = format!("{local_path}.part");
-    let part_existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-    let final_existing = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+    let owned_part = download_owned_part(local_path, transfer_id);
+    let adopted_part = if resume {
+        owned_part
+            .as_ref()
+            .filter(|path| staging_file_len(path) > 0)
+            .cloned()
+    } else {
+        None
+    };
+    let part_existing = adopted_part
+        .as_ref()
+        .map(|path| staging_file_len(path))
+        .unwrap_or(0);
+    let final_existing = staging_file_len(Path::new(local_path));
     let resume_from_final = resume && part_existing == 0 && final_existing > 0;
     let existing = if resume_from_final {
         final_existing
@@ -3542,43 +3636,69 @@ fn stage_download_from_reader<R: std::io::Read + std::io::Seek>(
             std::io::Error::new(std::io::ErrorKind::Interrupted, "transfer cancelled").into(),
         );
     }
-    let mut local_file = if offset > 0 {
-        if resume_from_final {
-            // Until the complete download publishes, preserve the old final file.
-            let staged = std::fs::copy(local_path, &part_path)
-                .with_context(|| format!("failed to stage {local_path} -> {part_path}"))?;
-            if staged != offset {
-                return Err(anyhow!(
-                    "local file changed while staging the resumed download"
-                ));
+    let mut created_this_attempt = false;
+    let (part_path, mut local_file) = if offset > 0 {
+        let part_path = if let Some(adopted) = adopted_part {
+            adopted
+        } else {
+            let (created, file) =
+                create_exclusive_download_part(local_path, owned_part.as_deref())?;
+            if resume_from_final {
+                drop(file);
+                // Until the complete download publishes, preserve the old final file.
+                let staged = std::fs::copy(local_path, &created).with_context(|| {
+                    format!("failed to stage {local_path} -> {}", created.display())
+                })?;
+                if staged != offset {
+                    let _ = std::fs::remove_file(&created);
+                    return Err(anyhow!(
+                        "local file changed while staging the resumed download"
+                    ));
+                }
+            } else {
+                drop(file);
             }
-        }
+            created_this_attempt = true;
+            created
+        };
         // Resume appends to bytes on disk that may not belong to this source.
         // Verify them against the source prefix before touching the file.
         let mut staged_prefix = std::fs::File::open(&part_path)
-            .with_context(|| format!("failed to open local file for resume {part_path}"))?;
+            .with_context(|| format!("failed to open staging file {}", part_path.display()))?;
         remote_file.seek(SeekFrom::Start(0))?;
         let prefix_matches =
             crate::sftp_transfer::prefixes_equal(remote_file, &mut staged_prefix, offset, cancel)?;
         drop(staged_prefix);
         if !prefix_matches {
-            if resume_from_final {
+            if created_this_attempt {
                 // The staged copy is ours and only exists for this attempt.
                 let _ = std::fs::remove_file(&part_path);
             }
             return Err(anyhow!(
-                "local file content conflict: the existing {offset} bytes in {part_path} do not \
-                 match the remote source; refusing to resume. Remove it or re-run without --resume"
+                "local file content conflict: the existing {offset} bytes in {} do not \
+                 match the remote source; refusing to resume. Remove it or re-run without --resume",
+                part_path.display()
             ));
         }
         remote_file.seek(SeekFrom::Start(offset))?;
-        std::fs::OpenOptions::new()
+        let handle = std::fs::OpenOptions::new()
             .append(true)
             .open(&part_path)
-            .with_context(|| format!("failed to open local file for resume {part_path}"))?
+            .with_context(|| {
+                format!(
+                    "failed to open staging file {} for resume",
+                    part_path.display()
+                )
+            })?;
+        if handle.metadata().map(|m| m.len()).ok() != Some(offset) {
+            return Err(anyhow!(
+                "staging file {} changed while preparing the resumed download",
+                part_path.display()
+            ));
+        }
+        (part_path, handle)
     } else {
-        std::fs::File::create(&part_path)
-            .with_context(|| format!("failed to create local file {part_path}"))?
+        create_exclusive_download_part(local_path, owned_part.as_deref())?
     };
     let remaining = cap - offset;
     let (copied, exceeds) = crate::sftp_transfer::copy_cancellable_bounded(
@@ -3593,7 +3713,16 @@ fn stage_download_from_reader<R: std::io::Read + std::io::Seek>(
         ));
     }
     drop(local_file);
-    Ok(offset + copied)
+    let total = offset + copied;
+    if let Some(size) = remote_size {
+        if total != size {
+            return Err(anyhow!(
+                "download incomplete: source file changed during download (expected {size} bytes, \
+                 received {total} bytes); refusing to replace the local file"
+            ));
+        }
+    }
+    Ok((part_path, total))
 }
 
 // ── SFTP directory operations ─────────────────────────────────────────────────
@@ -7926,7 +8055,8 @@ mod tests {
         remote_size: Option<u64>,
         local: &std::path::Path,
         resume: bool,
-    ) -> Result<u64> {
+        transfer_id: Option<&str>,
+    ) -> Result<(std::path::PathBuf, u64)> {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut remote = std::io::Cursor::new(source.to_vec());
         super::stage_download_from_reader(
@@ -7935,6 +8065,7 @@ mod tests {
             &local.to_string_lossy(),
             resume,
             10,
+            transfer_id,
             &cancel,
         )
     }
@@ -7943,17 +8074,21 @@ mod tests {
     fn resumed_download_accepts_a_matching_prefix_and_rejects_a_spliced_file() {
         let dir = sftp_stage_dir("prefix");
         let local = dir.join("payload");
-        let part = dir.join("payload.part");
+        // A staging file bound to the transfer id is the resumable `.part`.
+        let part = dir.join(".a2s-dl-t-prefix.part");
 
         // Correct prefix: append only the tail.
         std::fs::write(&part, b"abc").unwrap();
-        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
-        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        let (staged, bytes) =
+            stage_download(b"abcdef", Some(6), &local, true, Some("t-prefix")).unwrap();
+        assert_eq!(bytes, 6);
+        assert_eq!(staged, part);
+        assert_eq!(std::fs::read(&staged).unwrap(), b"abcdef");
         assert!(!local.exists());
 
         // Same length, wrong bytes: refuse and leave the staging file as it was.
         std::fs::write(&part, b"OLD").unwrap();
-        let error = stage_download(b"abcdef", Some(6), &local, true)
+        let error = stage_download(b"abcdef", Some(6), &local, true, Some("t-prefix"))
             .unwrap_err()
             .to_string();
         assert!(error.contains("content conflict"), "{error}");
@@ -7965,24 +8100,25 @@ mod tests {
     fn resumed_download_from_the_final_file_keeps_it_when_the_prefix_differs() {
         let dir = sftp_stage_dir("staged-final");
         let local = dir.join("payload");
-        let part = dir.join("payload.part");
 
         // Wrong prefix in the final file: the staged copy is dropped, the final stays.
         std::fs::write(&local, b"OLD").unwrap();
-        let error = stage_download(b"abcdef", Some(6), &local, true)
+        let error = stage_download(b"abcdef", Some(6), &local, true, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("content conflict"), "{error}");
         assert_eq!(std::fs::read(&local).unwrap(), b"OLD");
-        assert!(
-            !part.exists(),
-            "the staged copy must not outlive a refused resume"
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no staged copy may survive a refused resume"
         );
 
         // Matching prefix in the final file: stage the tail, keep the final until publish.
         std::fs::write(&local, b"abc").unwrap();
-        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
-        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        let (staged, bytes) = stage_download(b"abcdef", Some(6), &local, true, None).unwrap();
+        assert_eq!(bytes, 6);
+        assert_eq!(std::fs::read(&staged).unwrap(), b"abcdef");
         assert_eq!(std::fs::read(&local).unwrap(), b"abc");
     }
 
@@ -7990,26 +8126,116 @@ mod tests {
     fn resumed_download_with_unknown_source_size_still_verifies_the_prefix() {
         let dir = sftp_stage_dir("unknown-size");
         let local = dir.join("payload");
-        let part = dir.join("payload.part");
+        let part = dir.join(".a2s-dl-t-unk.part");
         std::fs::write(&part, b"OLD").unwrap();
-        let error = stage_download(b"abcdef", None, &local, true)
+        let error = stage_download(b"abcdef", None, &local, true, Some("t-unk"))
             .unwrap_err()
             .to_string();
         assert!(error.contains("content conflict"), "{error}");
         assert_eq!(std::fs::read(&part).unwrap(), b"OLD");
 
         std::fs::write(&part, b"abc").unwrap();
-        assert_eq!(stage_download(b"abcdef", None, &local, true).unwrap(), 6);
-        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        let (staged, bytes) = stage_download(b"abcdef", None, &local, true, Some("t-unk")).unwrap();
+        assert_eq!(bytes, 6);
+        assert_eq!(std::fs::read(&staged).unwrap(), b"abcdef");
     }
 
     #[test]
     fn a_complete_or_longer_staging_file_restarts_instead_of_appending() {
         let dir = sftp_stage_dir("restart");
         let local = dir.join("payload");
-        let part = dir.join("payload.part");
+        let part = dir.join(".a2s-dl-t-restart.part");
         std::fs::write(&part, b"abcdefg").unwrap();
-        assert_eq!(stage_download(b"abcdef", Some(6), &local, true).unwrap(), 6);
-        assert_eq!(std::fs::read(&part).unwrap(), b"abcdef");
+        let (staged, bytes) =
+            stage_download(b"abcdef", Some(6), &local, true, Some("t-restart")).unwrap();
+        assert_eq!(bytes, 6);
+        assert_ne!(staged, part, "a fresh exclusive staging file must be used");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"abcdef");
+        assert_eq!(
+            std::fs::read(&part).unwrap(),
+            b"abcdefg",
+            "pre-existing file is untouched"
+        );
+    }
+
+    #[test]
+    fn ordinary_download_never_touches_a_pre_existing_neighbor_part() {
+        let dir = sftp_stage_dir("neighbor-part");
+        let local = dir.join("neighbor");
+        let neighbor_part = dir.join("neighbor.part");
+        std::fs::write(&neighbor_part, b"important").unwrap();
+
+        // Fresh download: creates its own exclusive staging file and leaves neighbor.part alone.
+        let (staged, bytes) = stage_download(b"abcdef", Some(6), &local, false, None).unwrap();
+        assert_eq!(bytes, 6);
+        assert_ne!(staged, neighbor_part);
+        assert!(staged.starts_with(&dir));
+        assert_eq!(std::fs::read(&staged).unwrap(), b"abcdef");
+        assert_eq!(std::fs::read(&neighbor_part).unwrap(), b"important");
+
+        // Resume without a transfer record must not adopt an unowned `.part` either.
+        let (staged2, _) = stage_download(b"abcdef", Some(6), &local, true, None).unwrap();
+        assert_eq!(std::fs::read(&staged2).unwrap(), b"abcdef");
+        assert_eq!(std::fs::read(&neighbor_part).unwrap(), b"important");
+    }
+
+    #[test]
+    fn resume_with_transfer_record_adopts_only_its_own_staging_and_safe_names() {
+        let dir = sftp_stage_dir("ownership");
+        let local = dir.join("neighbor");
+        let neighbor_part = dir.join("neighbor.part");
+        let owned = dir.join(".a2s-dl-t-42.part");
+        std::fs::write(&neighbor_part, b"important").unwrap();
+        std::fs::write(&owned, b"abc").unwrap();
+
+        // Resume adopts the transfer-owned staging file, never the bare neighbor.part.
+        let (staged, bytes) =
+            stage_download(b"abcdef", Some(6), &local, true, Some("t-42")).unwrap();
+        assert_eq!(bytes, 6);
+        assert_eq!(staged, owned);
+        assert_eq!(std::fs::read(&neighbor_part).unwrap(), b"important");
+
+        // A transfer id with path separators cannot escape the destination directory.
+        assert!(super::download_transfer_tag(Some("../../evil")).is_none());
+        assert!(super::download_transfer_tag(Some("a/b")).is_none());
+        assert!(super::download_transfer_tag(Some("ok_1-2")).is_some());
+        let (staged2, _) =
+            stage_download(b"abcdef", Some(6), &local, false, Some("../../evil")).unwrap();
+        assert_eq!(staged2.parent().unwrap(), dir.as_path());
+        assert_eq!(std::fs::read(&neighbor_part).unwrap(), b"important");
+    }
+
+    #[test]
+    fn download_rejects_early_eof_or_growth_without_touching_existing_file() {
+        let dir = sftp_stage_dir("short-read");
+        let local = dir.join("payload");
+        std::fs::write(&local, b"saved").unwrap();
+
+        // Stat said 6 bytes, reader yields only "abc" (3 bytes) then EOF.
+        let error = stage_download(b"abc", Some(6), &local, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("incomplete") && error.contains("changed"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&local).unwrap(), b"saved");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "only the destination and its own failed staging file exist; nothing overwrote it"
+        );
+
+        // Source grew mid-read: length no longer matches the initial stat either.
+        let error = stage_download(b"abcdefgh", Some(6), &local, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("incomplete"), "{error}");
+        assert_eq!(std::fs::read(&local).unwrap(), b"saved");
+
+        // Unknown initial size still stages what arrives (the check is for known sizes).
+        let (_staged, bytes) = stage_download(b"abc", None, &local, false, None).unwrap();
+        assert_eq!(bytes, 3);
+        assert_eq!(std::fs::read(&local).unwrap(), b"saved");
     }
 }

@@ -802,11 +802,16 @@ async fn ordinary_sftp_resume_refuses_a_prefix_that_does_not_match_the_source() 
         .unwrap();
     assert_eq!(std::fs::read(&check).unwrap(), b"abcdef");
 
-    // Download resume: .part holding OLD must be refused and kept as-is.
+    // Download resume: only the staging file owned by this transfer id is adopted.
     let target = work.join("downloaded");
-    let part = work.join("downloaded.part");
+    let part = work.join(".a2s-dl-t-download-part.part");
+    let download_owned = |local: &std::path::Path| {
+        let mut req = download(local, true);
+        req.transfer_id = Some("t-download-part".into());
+        agent2ssh::core::sftp_download_core(req)
+    };
     std::fs::write(&part, b"OLD").unwrap();
-    let error = agent2ssh::core::sftp_download_core(download(&target, true))
+    let error = download_owned(&target)
         .await
         .expect_err("resume must refuse a mismatched local prefix");
     assert!(
@@ -816,13 +821,22 @@ async fn ordinary_sftp_resume_refuses_a_prefix_that_does_not_match_the_source() 
     assert_eq!(std::fs::read(&part).unwrap(), b"OLD");
     assert!(!target.exists());
 
-    // Download resume with the exact .part prefix publishes the whole file.
+    // Download resume with the exact owned staging prefix publishes the whole file.
     std::fs::write(&part, b"abc").unwrap();
-    agent2ssh::core::sftp_download_core(download(&target, true))
-        .await
-        .unwrap();
+    download_owned(&target).await.unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
     assert!(!part.exists());
+
+    // A neighbour's {target}.part is never adopted, overwritten or moved.
+    let neighbor = work.join("neighbor");
+    let neighbor_part = work.join("neighbor.part");
+    std::fs::write(&neighbor_part, b"important").unwrap();
+    agent2ssh::core::sftp_download_core(download(&neighbor, false))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&neighbor).unwrap(), b"abcdef");
+    assert_eq!(std::fs::read(&neighbor_part).unwrap(), b"important");
+    let _ = std::fs::remove_file(&neighbor);
 
     // Download resume falling back to the final file: OLD is refused and kept.
     std::fs::write(&target, b"OLD").unwrap();
@@ -851,6 +865,76 @@ async fn ordinary_sftp_resume_refuses_a_prefix_that_does_not_match_the_source() 
         .await
         .unwrap();
     assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ordinary_sftp_download_refuses_to_replace_the_target_when_remote_shrinks() {
+    let Some(rig) = Rig::new("sftp-download-shrink") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let remote = format!("/tmp/a2s-shrink-{}", uuid::Uuid::new_v4());
+    let target = rig.dir.join("shrink-target");
+    let baseline = b"pre-existing local baseline";
+    let mut caught_mid_read = false;
+    for _ in 0..4 {
+        let dd = run(&format!(
+            "dd if=/dev/urandom of={remote} bs=1m count=64 2>/dev/null"
+        ))
+        .await;
+        assert_eq!(dd.exit_code, Some(0), "{}", dd.stderr);
+        std::fs::write(&target, baseline).unwrap();
+        let transfer_id = format!("shrink-{}", uuid::Uuid::new_v4());
+        let staging = rig.dir.join(format!(".a2s-dl-{transfer_id}.part"));
+        let result_task = tokio::spawn(agent2ssh::core::sftp_download_core(
+            agent2ssh::types::SftpDownloadRequest {
+                host: "fixture".into(),
+                remote_path: remote.clone(),
+                local_path: target.to_string_lossy().into_owned(),
+                resume: false,
+                transfer_id: Some(transfer_id),
+                max_mb: Some(128),
+            },
+        ));
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            if std::fs::metadata(&staging)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let cut = run(&format!("truncate -s 0 {remote}")).await;
+        assert_eq!(cut.exit_code, Some(0), "{}", cut.stderr);
+        let outcome = result_task.await.unwrap();
+        match outcome {
+            Err(error) => {
+                let message = format!("{error:#}");
+                assert!(message.contains("incomplete"), "{message}");
+                assert_eq!(
+                    std::fs::read(&target).unwrap(),
+                    baseline,
+                    "a refused incomplete download must keep the pre-existing destination"
+                );
+                caught_mid_read = true;
+                break;
+            }
+            Ok(_) => {
+                // The 64 MiB finished before `truncate` landed; retry with a fresh source.
+                continue;
+            }
+        }
+    }
+    assert!(
+        caught_mid_read,
+        "expected at least one download to observe the mid-read truncation"
+    );
+    agent2ssh::core::sftp_remove_file_core("fixture", &remote, Some(5))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
