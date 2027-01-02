@@ -41,10 +41,10 @@ pub mod limits;
 pub mod local_environments;
 pub mod local_exec;
 pub mod mcp_binding;
+pub mod name_validation;
 pub mod netcatty_import;
 pub mod notify;
 pub mod openssh_key;
-pub mod osc_ipc;
 pub mod path_resolver;
 pub mod playbook;
 pub mod policy;
@@ -214,7 +214,6 @@ pub use copy_redact::{
     load_copy_redact_rules, redact_for_clipboard, save_copy_redact_rules, CopyRedactRule,
 };
 pub use lifecycle::{LifecycleError, LifecycleRegistry, ResourceReservation};
-pub use osc_ipc::{emit_osc_forward, emit_osc_open, AGENT2SSH_APP_ENV};
 pub use path_resolver::resolve_executable_in;
 pub use sftp_transfer::walk_local_dir;
 pub use snippets::{

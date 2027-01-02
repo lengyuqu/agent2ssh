@@ -7,10 +7,11 @@
 //!
 //! ## Why this validates before it spawns
 //!
-//! The argv arrives from the frontend, and the frontend is the least trusted
-//! link in the chain: a renderer bug or a compromised webview must not be able
-//! to turn this command into "run any binary with any arguments". So the argv is
-//! checked against what discovery itself can produce:
+//! The argv arrives from a client — the daemon route used by the native
+//! clients, or the CLI — and that caller is the least trusted link in the
+//! chain: a client bug must not be able to turn this command into "run any
+//! binary with any arguments". So the argv is checked against what discovery
+//! itself can produce:
 //!
 //! 1. the binary must be one *this process* resolved (a known container runtime
 //!    or kubectl) — not an arbitrary path the caller picked;

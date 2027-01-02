@@ -1005,7 +1005,7 @@ fn normalize_host_group(mut group: HostGroup) -> Result<HostGroup> {
         return Err(anyhow!("group name is required"));
     }
     // Finding 1: Validate group name for OSC safety at save time.
-    crate::osc_ipc::validate_osc_name(&group.name)?;
+    crate::name_validation::validate_name(&group.name)?;
     // Finding 2: Validate and normalize color to uppercase #RRGGBB hex.
     group.color = normalize_group_color(&group.color);
     Ok(group)
@@ -3001,7 +3001,7 @@ fn validate_host(host: &HostProfile) -> Result<()> {
         return Err(HostWriteError::Invalid("host alias is required".into()).into());
     }
     // Finding 1: Validate host name for OSC safety at save time.
-    crate::osc_ipc::validate_osc_name(host.name.trim()).map_err(invalid_host_write)?;
+    crate::name_validation::validate_name(host.name.trim()).map_err(invalid_host_write)?;
     if host.host.trim().is_empty() {
         return Err(HostWriteError::Invalid("host address is required".into()).into());
     }

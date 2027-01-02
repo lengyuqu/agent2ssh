@@ -116,7 +116,6 @@ pub(crate) fn record_panic(component: &str) {
         "cli" => "cli",
         "daemon" => "daemon",
         "mcp" => "mcp",
-        "tauri" => "tauri",
         _ => "other",
     };
     record_event("crash", serde_json::json!({ "component": component }));

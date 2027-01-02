@@ -2032,7 +2032,7 @@ async fn authorize_local_operation(
         None,
         false,
         "approval required but no local approval handler is available",
-        "; sftp has neither --force nor daemon forwarding, and the desktop app has no approval handler either — only a daemon's /sftp/* routes can approve this",
+        "; sftp has neither --force nor daemon forwarding, and the CLI's in-process path has no approval handler — only a daemon's /sftp/* routes can approve this",
     )
     .await
     .map_err(command_authorization_error)?;

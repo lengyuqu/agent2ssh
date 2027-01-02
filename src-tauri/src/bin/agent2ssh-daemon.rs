@@ -8805,15 +8805,10 @@ fn terminal_resize_from_message(text: &str) -> Option<(u32, u32)> {
     Some((u32::from(cols), u32::from(rows)))
 }
 
-/// Origins the daemon answers cross-origin requests for: the Tauri webview
-/// (`tauri://localhost`, `http(s)://tauri.localhost`) and loopback dev servers.
+/// Origins the daemon answers cross-origin requests for: loopback HTTP(S)
+/// origins. The bundled /console page is same-origin; only local tools and
+/// loopback dev servers need a cross-origin answer.
 fn is_trusted_cors_origin(origin: &str) -> bool {
-    if matches!(
-        origin,
-        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
-    ) {
-        return true;
-    }
     let Some(rest) = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
@@ -10167,7 +10162,7 @@ async fn main() -> anyhow::Result<()> {
         }
 
         // Aggregate diagnostic-error anomaly detection is handled in the shared
-        // append path so CLI/MCP/Tauri/daemon writes all feed the same app.log
+        // append path so CLI/MCP/daemon writes all feed the same app.log
         // window. The sink only handles daemon-owned per-error delivery.
     });
 
@@ -10256,7 +10251,7 @@ async fn main() -> anyhow::Result<()> {
     START_TIME.get_or_init(Instant::now);
 
     // Listen address is configurable (H8) via AGENT2SSH_DAEMON_ADDR, resolved by
-    // the shared core helper so clients (CLI/MCP/Tauri) dial the same place (I1);
+    // the shared core helper so clients (CLI/MCP) dial the same place (I1);
     // default stays loopback so the daemon is not exposed unless an operator opts
     // in. Useful for port conflicts or running multiple instances.
     let addr = agent2ssh::local_daemon_addr();
@@ -10437,9 +10432,10 @@ async fn main() -> anyhow::Result<()> {
     let shutdown_clone = state.shutdown.clone();
     let drain_registry = state.drain_registry.clone();
 
-    // Only the desktop webview and local dev servers have a reason to call the
-    // daemon cross-origin; the bundled /console page is same-origin. Every route
-    // still needs a bearer token, so this narrows exposure rather than gating it.
+    // Only loopback pages (the browser console, local tools, dev servers) have
+    // a reason to call the daemon cross-origin; the bundled /console page is
+    // same-origin. Every route still needs a bearer token, so this narrows
+    // exposure rather than gating it.
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin, _| {
             origin.to_str().is_ok_and(is_trusted_cors_origin)
@@ -11370,12 +11366,15 @@ mod tests {
     }
 
     #[test]
-    fn cors_origin_allowlist_is_desktop_and_loopback_only() {
+    fn cors_origin_allowlist_is_loopback_only() {
         use super::is_trusted_cors_origin as ok;
-        assert!(ok("tauri://localhost"));
-        assert!(ok("http://tauri.localhost"));
         assert!(ok("http://localhost:1420"));
+        assert!(ok("http://localhost:8000"));
         assert!(ok("http://127.0.0.1:7722"));
+        assert!(ok("https://127.0.0.1:8443"));
+        assert!(!ok("tauri://localhost"));
+        assert!(!ok("http://tauri.localhost"));
+        assert!(!ok("https://tauri.localhost"));
         assert!(!ok("https://evil.example"));
         assert!(!ok("http://localhost.evil.example"));
         assert!(!ok("http://127.0.0.1.evil.example:80"));

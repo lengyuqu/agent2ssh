@@ -224,12 +224,10 @@ pub enum ResourceKind {
     Transfer,
 }
 
-/// Who owns a resource — a desktop window or a headless connection.
+/// Who owns a resource — a headless connection or a one-shot CLI call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceOwner {
-    /// Desktop window label.
-    Window(String),
     /// Headless connection (daemon CLI / MCP).
     Headless(Uuid),
     /// No specific owner (CLI one-shot).
